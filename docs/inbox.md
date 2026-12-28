@@ -22,8 +22,15 @@ problem, in a terminal, never saw it. ScreenPulse can't type into a running term
 1. Reply to a pending `ask-human` question → answers it (unchanged).
 2. Reply to any other message an agent sent → queued in that agent's inbox. The bot confirms and
    says when the agent will see it (working / idle / no hook).
-3. `/to` (or `/agents`) → one button per live agent → a `force_reply` prompt, so typing a reply
-   queues the message.
+3. **Plain text** (no Reply) while an agent was active in the last 2h → the bot asks where it goes:
+   one `📬 <agent> (working/idle)` button per agent plus `🤖 New headless agent`. Nothing is routed
+   until you tap. (Live testing showed people don't use Reply.)
+4. **Sticky target:** after a pick, a reply to an agent's message, or `/to`, later plain messages go
+   to the same target without asking, with a `🔀 Switch` button. It resets after 30 min idle.
+5. `/to` (or `/agents`) → one button per live agent plus the headless option; sets the target.
+
+Only interactive sessions count as agents. The hook ignores headless runs
+(`CLAUDE_CODE_ENTRYPOINT=sdk-*`) and agent-bridge runs (`SCREENPULSE_BRIDGE=1`).
 
 **Getting messages out (agent)**
 
