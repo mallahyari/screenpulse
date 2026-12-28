@@ -7,6 +7,8 @@ name = "screenpulse"
 version = "0.1.0"
 description = "Schedule and trigger Mac screen/window/region captures to Telegram with a local web dashboard, two-way bot, and agent-friendly CLI."
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
