@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ScreenPulse — Monitor Desk</title>
+  <link rel="icon" type="image/svg+xml" href="/static/logo.svg" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <div class="sidebar-backdrop hidden" id="sidebar-backdrop"></div>
+
+    <div class="rail-track">
+      <aside class="rail" id="sidebar-rail" aria-label="Primary navigation">
+      <div class="rail-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 64 64" fill="none">
+            <path d="M11 22V14.5C11 12.57 12.57 11 14.5 11H22" stroke="#ffffff" stroke-opacity="0.9" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M42 11H49.5C51.43 11 53 12.57 53 14.5V22" stroke="#ffffff" stroke-opacity="0.9" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M11 42V49.5C11 51.43 12.57 53 14.5 53H22" stroke="#ffffff" stroke-opacity="0.9" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M42 53H49.5C51.43 53 53 51.43 53 49.5V42" stroke="#ffffff" stroke-opacity="0.9" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M11 34H20.5L24.5 40L30.5 18.5L36.5 45.5L41 29.5L44.5 34H53" stroke="#ffffff" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <span class="brand-name">ScreenPulse</span>
+          <span class="brand-host" id="brand-host">127.0.0.1:7842</span>
+        </div>
+        <button class="rail-close" id="btn-rail-close" type="button" aria-label="Close navigation">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <nav class="rail-nav">
+        <div class="nav-section">
+          <div class="nav-heading">Capture Ops</div>
+          <button class="nav-item active" type="button" data-tab="overview">
+            <span class="nav-item-label">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+              <span>Monitor Desk</span>
+            </span>
+            <span class="nav-badge accent" id="badge-live">LIVE</span>
+          </button>
+
+          <button class="nav-item" type="button" data-tab="targets">
+            <span class="nav-item-label">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v4M2 6h4M18 2v4M22 6h-4M6 22v-4M2 18h4M18 22v-4M22 18h-4"/><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
+              <span>Targets &amp; Loupe</span>
+            </span>
+            <span class="nav-badge" id="badge-displays">0</span>
+          </button>
+
+          <button class="nav-item" type="button" data-tab="schedules">
+            <span class="nav-item-label">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+              <span>Schedules</span>
+            </span>
+            <span class="nav-badge" id="badge-schedules">0</span>
+          </button>
+
+          <button class="nav-item" type="button" data-tab="gallery">
+            <span class="nav-item-label">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/></svg>
+              <span>Contact Sheet</span>
+            </span>
+            <span class="nav-badge" id="badge-captures">0</span>
+          </button>
+        </div>
+
+        <div class="nav-section">
+          <div class="nav-heading">Remote Bridge</div>
+          <button class="nav-item" type="button" data-tab="agent">
+            <span class="nav-item-label">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              <span>Agent Bridge</span>
+            </span>
+            <span class="nav-badge" id="badge-agent">claude</span>
+          </button>
+
+          <button class="nav-item" type="button" data-tab="settings">
+            <span class="nav-item-label">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span>Settings &amp; Doctor</span>
+            </span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="rail-footer">
+        <div class="rail-status-card">
+          <div class="rail-status-row">
+            <span class="rail-status-title"><span class="status-dot" id="rail-bot-dot"></span><span id="rail-bot-label">Telegram Bot</span></span>
+            <span class="rail-mono" id="rail-bot-state">checking</span>
+          </div>
+          <div class="rail-status-sub" id="rail-display-summary">Detecting displays…</div>
+          <div class="rail-status-sub" id="rail-uptime-line">Uptime 0s</div>
+        </div>
+      </div>
+      </aside>
+    </div>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="menu-btn" id="btn-rail-open" type="button" aria-label="Open navigation">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          </button>
+          <h1 class="page-title" id="topbar-title">Monitor Desk</h1>
+        </div>
+
+        <div class="topbar-right">
+          <div class="status-cluster">
+            <span class="status-pill" id="pill-telegram">Telegram</span>
+            <span class="status-pill" id="pill-scheduler">Scheduler</span>
+          </div>
+
+          <div class="awake-group">
+            <select id="awake-duration" class="select-compact" aria-label="Keep awake duration">
+              <option value="1h">1h</option>
+              <option value="2h">2h</option>
+              <option value="4h" selected>4h</option>
+              <option value="8h">8h</option>
+            </select>
+            <button class="btn btn-secondary btn-sm" id="btn-awake-toggle" type="button">Awake: Off</button>
+          </div>
+
+          <button class="btn btn-secondary btn-sm" id="btn-pause-toggle" type="button">Pause Schedules</button>
+          <button class="btn btn-primary btn-sm hidden" id="btn-topbar-snap" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            <span>Snap Now</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <!-- TAB 1: MONITOR DESK (OVERVIEW) -->
+        <section class="tab-panel active" id="tab-overview">
+          <form id="quick-snap-form" class="snap-bar" aria-label="Instant capture bar">
+            <label class="field">
+              <span>Target Mode</span>
+              <select id="snap-target-type">
+                <option value="display">Display</option>
+                <option value="window">Window</option>
+                <option value="region">Region (x,y,w,h)</option>
+              </select>
+            </label>
+
+            <label class="field field-target">
+              <span>Capture Target</span>
+              <div class="target-input-wrap">
+                <select id="snap-target-select"></select>
+                <input id="snap-target-text" type="text" placeholder="e.g. 0,40,1200,760" class="hidden" />
+              </div>
+            </label>
+
+            <label class="field field-caption">
+              <span>Telegram Caption (optional)</span>
+              <input id="snap-caption" type="text" placeholder="e.g. Epoch 14 val_loss 0.412, GPU util 98%" />
+            </label>
+
+            <div class="snap-toggles">
+              <label class="toggle-chip" title="Send uncompressed lossless PNG as Telegram document">
+                <input type="checkbox" id="snap-hd" />
+                <span>HD PNG</span>
+              </label>
+              <label class="toggle-chip" title="Store capture locally without sending to Telegram">
+                <input type="checkbox" id="snap-save-only" />
+                <span>Local only</span>
+              </label>
+            </div>
+
+            <div class="snap-submit-group">
+              <button type="submit" class="btn btn-primary" id="btn-snap-now">Capture &amp; Send</button>
+              <button type="button" class="btn btn-ghost btn-icon" id="btn-refresh-targets" title="Refresh displays and windows" aria-label="Refresh displays and windows">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+              </button>
+            </div>
+          </form>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h2>Recent Contact Sheet</h2>
+              <div class="panel-meta-row">
+                <span class="mono-meta" id="contact-sheet-meta">0 stored captures</span>
+                <button class="btn btn-ghost btn-sm" type="button" data-goto="gallery">Open Contact Sheet</button>
+              </div>
+            </div>
+            <div id="recent-proof-strip" class="proof-strip">
+              <div class="empty-inline">
+                <strong>No proofs captured yet.</strong> Click <em>Capture &amp; Send</em> above or send <code>/snap</code> from Telegram to record your first frame.
+              </div>
+            </div>
+          </section>
+
+          <div class="overview-split">
+            <div class="stack-col">
+              <section class="panel">
+                <div class="panel-header">
+                  <h2>Active Schedules</h2>
+                  <button class="btn btn-ghost btn-sm" type="button" data-goto="schedules">Manage</button>
+                </div>
+                <div id="overview-schedules-box">
+                  <div class="empty-inline">No schedules configured yet. Add a recurring watch in <strong>Schedules</strong>.</div>
+                </div>
+              </section>
+
+              <section class="panel">
+                <div class="panel-header">
+                  <h2>Quick Telegram Note</h2>
+                  <span class="muted">Send a plain text alert to your bot chat</span>
+                </div>
+                <form id="notify-form" class="inline-form">
+                  <input id="notify-text" type="text" placeholder="e.g. Started 8×H100 training run on cloud node…" />
+                  <button type="submit" class="btn btn-secondary">Send Note</button>
+                </form>
+              </section>
+            </div>
+
+            <div class="stack-col">
+              <section class="panel">
+                <div class="panel-header">
+                  <h2 id="overview-agent-heading">Agent Bridge</h2>
+                  <div class="panel-meta-row">
+                    <span class="mono-meta" id="overview-agent-meta">claude · auto</span>
+                    <button class="btn btn-ghost btn-sm" type="button" data-goto="agent">Open Chat</button>
+                  </div>
+                </div>
+                <div id="overview-agent-preview" class="agent-preview-list">
+                  <div class="empty-inline">Send any message to your Telegram bot or open <strong>Agent Bridge</strong> to chat with Claude Code / <code>pi</code>.</div>
+                </div>
+              </section>
+
+              <section class="panel">
+                <div class="panel-header">
+                  <h2>Activity Log</h2>
+                  <button class="btn btn-ghost btn-sm" id="btn-refresh-events" type="button">Refresh</button>
+                </div>
+                <ul id="event-log-list" class="event-list"></ul>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: TARGETS & LOUPE (CROP) -->
+        <section class="tab-panel" id="tab-targets">
+          <div class="targets-layout">
+            <section class="panel">
+              <div class="panel-header">
+                <h2>Displays &amp; Windows</h2>
+                <button class="btn btn-ghost btn-sm" id="btn-reload-windows" type="button">Refresh</button>
+              </div>
+              <div class="sub-label">Connected Displays</div>
+              <div id="displays-list" class="target-list"></div>
+              <div class="sub-label" style="margin-top: 16px;">Visible Windows</div>
+              <div id="windows-list" class="target-list scroll-list"></div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Proofing Loupe &amp; Region Cropper</h2>
+                  <p class="panel-sub">Select a display or window on the left, then drag across the preview to capture exact macOS screen points.</p>
+                </div>
+                <span class="coord-badge" id="crop-coords">No region selected</span>
+              </div>
+
+              <div class="preview-stage" id="preview-stage">
+                <div class="preview-placeholder" id="preview-placeholder">
+                  Choose a display or window to load a live preview frame.
+                </div>
+                <div class="crop-container hidden" id="crop-container">
+                  <img id="preview-image" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=" alt="Screen preview" draggable="false" />
+                  <div class="crop-box hidden" id="crop-box"></div>
+                </div>
+              </div>
+
+              <div class="actions wrap" style="margin-top: 14px;">
+                <button class="btn btn-primary btn-sm" id="btn-snap-region" type="button" disabled>Snap Selected Region (HD)</button>
+                <button class="btn btn-secondary btn-sm" id="btn-schedule-region" type="button" disabled>Create Schedule from Region</button>
+                <button class="btn btn-ghost btn-sm" id="btn-copy-region-cli" type="button" disabled>Copy CLI Command</button>
+                <button class="btn btn-ghost btn-sm" id="btn-clear-crop" type="button">Clear Selection</button>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- TAB 3: SCHEDULES -->
+        <section class="tab-panel" id="tab-schedules">
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Create Schedule</h2>
+                <p class="panel-sub">Interval or 5-field cron capture with optional auto-expiry and frozen-log stall alerts.</p>
+              </div>
+              <div class="preset-chips">
+                <span class="muted">Presets:</span>
+                <button type="button" class="chip" data-interval="1m">1m</button>
+                <button type="button" class="chip" data-interval="5m">5m</button>
+                <button type="button" class="chip" data-interval="15m">15m</button>
+                <button type="button" class="chip" data-interval="30m">30m</button>
+                <button type="button" class="chip" data-interval="1h">1h</button>
+              </div>
+            </div>
+
+            <form id="schedule-form" class="form-stack">
+              <div class="form-grid-3">
+                <label class="field">
+                  <span>Job Name</span>
+                  <input id="sched-name" type="text" required placeholder="e.g. qwen3-train-logs" />
+                </label>
+
+                <label class="field">
+                  <span>Trigger Type</span>
+                  <select id="sched-trigger-type">
+                    <option value="interval">Every Interval</option>
+                    <option value="cron">Cron Expression</option>
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span id="sched-trigger-label">Interval (e.g. 5m, 15m, 1h)</span>
+                  <input id="sched-trigger-value" type="text" value="15m" required />
+                </label>
+              </div>
+
+              <div class="form-grid-3">
+                <label class="field">
+                  <span>Target Type</span>
+                  <select id="sched-target-type">
+                    <option value="display">Display</option>
+                    <option value="window">Window</option>
+                    <option value="region">Region (x,y,w,h)</option>
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>Target Value</span>
+                  <input id="sched-target-value" type="text" value="1" required placeholder="1, all, Ghostty, or x,y,w,h" />
+                </label>
+
+                <label class="field">
+                  <span>Auto-Stop After (optional)</span>
+                  <input id="sched-until" type="text" placeholder="e.g. 4h, 8h" />
+                </label>
+              </div>
+
+              <div class="form-grid-3">
+                <label class="field">
+                  <span>Caption Template</span>
+                  <input id="sched-caption" type="text" value="[{job_name}] {timestamp} • {target}" />
+                </label>
+
+                <label class="field">
+                  <span>Stall Alert After N Unchanged</span>
+                  <input id="sched-stall" type="number" min="0" placeholder="e.g. 3 (blank = off)" />
+                </label>
+
+                <div class="checkbox-col">
+                  <label class="checkbox">
+                    <input type="checkbox" id="sched-hd" />
+                    <span>HD PNG Document</span>
+                  </label>
+                  <label class="checkbox">
+                    <input type="checkbox" id="sched-diff" />
+                    <span>Skip if screen unchanged</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="actions">
+                <button type="submit" class="btn btn-primary">Create Schedule</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h2>Configured Schedules</h2>
+              <button class="btn btn-ghost btn-sm" id="btn-reload-schedules" type="button">Refresh</button>
+            </div>
+            <div id="schedules-list" class="schedules-list"></div>
+          </section>
+        </section>
+
+        <!-- TAB 4: CONTACT SHEET (HISTORY) -->
+        <section class="tab-panel" id="tab-gallery">
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Contact Sheet History</h2>
+                <p class="panel-sub">Click any proof frame to inspect full resolution, check diff score, or resend to Telegram.</p>
+              </div>
+              <div class="actions">
+                <select id="gallery-filter-source" class="select-compact" aria-label="Filter captures by source">
+                  <option value="">All Sources</option>
+                  <option value="schedule">Scheduled</option>
+                  <option value="cli">CLI / Agent</option>
+                  <option value="dashboard">Dashboard</option>
+                  <option value="telegram">Telegram Bot</option>
+                </select>
+                <button class="btn btn-ghost btn-sm" id="btn-reload-gallery" type="button">Refresh</button>
+              </div>
+            </div>
+            <div id="gallery-grid" class="gallery-grid"></div>
+          </section>
+        </section>
+
+        <!-- TAB 5: AGENT BRIDGE -->
+        <section class="tab-panel" id="tab-agent">
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Telegram &harr; Coding Agent Bridge</h2>
+                <p class="panel-sub">Plain text or <code>/ask</code> messages from Telegram run headlessly in the active project with automatic session resume.</p>
+              </div>
+              <div class="actions">
+                <span class="status-pill" id="agent-run-pill">Ready</span>
+                <button class="btn btn-secondary btn-sm" id="btn-agent-new" type="button">New Session</button>
+                <button class="btn btn-danger btn-sm hidden" id="btn-agent-cancel" type="button">Cancel Run</button>
+              </div>
+            </div>
+
+            <div class="form-grid-3">
+              <label class="field">
+                <span>Active Project</span>
+                <select id="agent-project-select"></select>
+              </label>
+              <label class="field">
+                <span>Agent Provider</span>
+                <select id="agent-provider-select">
+                  <option value="claude">Claude Code (claude -p)</option>
+                  <option value="pi">Pi (pi -p)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Permission Mode</span>
+                <select id="agent-perm-select">
+                  <option value="auto">auto (recommended)</option>
+                  <option value="plan">plan (read-only)</option>
+                  <option value="acceptEdits">acceptEdits</option>
+                  <option value="bypassPermissions">bypassPermissions</option>
+                </select>
+              </label>
+            </div>
+            <div class="mono-meta" id="agent-session-meta" style="margin-top: 10px;">Loading session…</div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h2>Conversation Transcript</h2>
+              <button class="btn btn-ghost btn-sm" id="btn-agent-refresh" type="button">Refresh</button>
+            </div>
+
+            <div id="agent-chat-log" class="chat-log">
+              <div class="empty-inline">No agent messages yet. Send a message from Telegram or type a prompt below.</div>
+            </div>
+
+            <form id="agent-ask-form" class="chat-composer">
+              <input id="agent-prompt-input" type="text" placeholder="Ask Claude Code or pi in the active project…" autocomplete="off" />
+              <button type="submit" class="btn btn-primary" id="btn-agent-send">Send</button>
+            </form>
+          </section>
+        </section>
+
+        <!-- TAB 6: SETTINGS & DOCTOR -->
+        <section class="tab-panel" id="tab-settings">
+          <div class="settings-split">
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Telegram &amp; Capture Settings</h2>
+                  <p class="panel-sub">Saved locally to <code>~/.screenpulse/config.toml</code> with <code>0600</code> permissions.</p>
+                </div>
+              </div>
+
+              <form id="settings-form" class="form-stack">
+                <label class="field">
+                  <span>Bot Token (from @BotFather)</span>
+                  <input id="set-bot-token" type="password" placeholder="Leave blank to keep saved token" autocomplete="off" />
+                  <small class="muted" id="set-token-hint"></small>
+                </label>
+
+                <div class="form-row align-end">
+                  <label class="field grow">
+                    <span>Chat ID (strict allowlist for bot commands)</span>
+                    <input id="set-chat-id" type="text" placeholder="e.g. 123456789" />
+                  </label>
+                  <button type="button" class="btn btn-secondary" id="btn-detect-chat">Detect Chat ID</button>
+                </div>
+
+                <div class="checkbox-row">
+                  <label class="checkbox">
+                    <input type="checkbox" id="set-bot-enabled" checked />
+                    <span>Enable two-way bot polling (/snap, /watch, /project, /ask)</span>
+                  </label>
+                  <label class="checkbox">
+                    <input type="checkbox" id="set-default-hd" />
+                    <span>Default to HD PNG document mode</span>
+                  </label>
+                </div>
+
+                <div class="divider"></div>
+                <div class="sub-label">Capture &amp; Retention</div>
+
+                <div class="form-grid-3">
+                  <label class="field">
+                    <span>Default Target Type</span>
+                    <select id="set-default-target-type">
+                      <option value="display">display</option>
+                      <option value="window">window</option>
+                      <option value="region">region</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Default Target Value</span>
+                    <input id="set-default-target-value" type="text" value="1" />
+                  </label>
+                  <label class="field">
+                    <span>JPEG Quality (40–100)</span>
+                    <input id="set-jpeg-quality" type="number" min="40" max="100" value="88" />
+                  </label>
+                </div>
+
+                <div class="form-grid-3">
+                  <label class="field">
+                    <span>Max Photo Width (px)</span>
+                    <input id="set-photo-max-width" type="number" min="640" max="4096" value="1920" />
+                  </label>
+                  <label class="field">
+                    <span>Max Stored Captures</span>
+                    <input id="set-max-captures" type="number" min="10" value="200" />
+                  </label>
+                  <label class="field">
+                    <span>Retention Days</span>
+                    <input id="set-max-days" type="number" min="1" value="7" />
+                  </label>
+                </div>
+
+                <div class="checkbox-row">
+                  <label class="checkbox">
+                    <input type="checkbox" id="set-skip-locked" checked />
+                    <span>Skip scheduled captures when screen is locked</span>
+                  </label>
+                  <label class="checkbox">
+                    <input type="checkbox" id="set-notify-locked" />
+                    <span>Notify Telegram when skipped due to lock</span>
+                  </label>
+                </div>
+
+                <div class="divider"></div>
+                <div class="sub-label">Telegram &rarr; Agent Bridge</div>
+
+                <div class="checkbox-row">
+                  <label class="checkbox">
+                    <input type="checkbox" id="set-agent-enabled" checked />
+                    <span>Enable Telegram &rarr; Agent bridge</span>
+                  </label>
+                  <label class="checkbox">
+                    <input type="checkbox" id="set-agent-plain-text" checked />
+                    <span>Forward plain Telegram text messages directly to agent</span>
+                  </label>
+                  <label class="checkbox">
+                    <input type="checkbox" id="set-agent-continue-latest" checked />
+                    <span>Continue latest terminal session in active project (<code>--continue</code>)</span>
+                  </label>
+                </div>
+
+                <div class="form-grid-3">
+                  <label class="field">
+                    <span>Projects Root</span>
+                    <input id="set-agent-projects-root" type="text" value="~/projects" />
+                  </label>
+                  <label class="field">
+                    <span>Model Override (optional)</span>
+                    <input id="set-agent-model" type="text" placeholder="e.g. sonnet, opus" />
+                  </label>
+                  <label class="field">
+                    <span>Turn Timeout (seconds)</span>
+                    <input id="set-agent-timeout" type="number" min="30" max="1800" value="300" />
+                  </label>
+                </div>
+
+                <div class="actions">
+                  <button type="submit" class="btn btn-primary">Save Settings</button>
+                  <button type="button" class="btn btn-secondary" id="btn-test-telegram">Send Test Message</button>
+                </div>
+              </form>
+            </section>
+
+            <div class="stack-col">
+              <section class="panel">
+                <div class="panel-header">
+                  <h2>System Diagnostics</h2>
+                  <button class="btn btn-ghost btn-sm" id="btn-run-doctor" type="button">Re-check</button>
+                </div>
+                <div id="doctor-output" class="doctor-list">Checking environment…</div>
+              </section>
+
+              <section class="panel">
+                <div class="panel-header">
+                  <h2>CLI &amp; Coding Agent Reference</h2>
+                  <button class="btn btn-secondary btn-sm" id="btn-copy-agent-cli" type="button">Copy</button>
+                </div>
+                <pre class="code-block" id="agent-cli-snippet"># Instant HD screenshot of terminal logs -&gt; Telegram
+screenpulse snap --window "Ghostty" --hd --caption "Epoch 14 logs" --json
+
+# Schedule 15m watch for 4h with frozen-log stall alerts
+screenpulse schedule add --name "cloud-run" --every 15m --window "Ghostty" --hd --until 4h --stall-after 3 --json
+
+# Send a text status alert from a script or agent
+screenpulse notify "Training run finished! Eval WER = 5.8%" --json
+
+# Ask your resumable headless agent from CLI
+screenpulse ask "Summarize recent errors" --project screenpulse --json</pre>
+              </section>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- LIGHTBOX MODAL -->
+  <div class="modal hidden" id="lightbox-modal" role="dialog" aria-modal="true" aria-labelledby="lb-title">
+    <div class="modal-backdrop" id="lightbox-backdrop"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <div>
+          <strong id="lb-title">Capture Proof</strong>
+          <div class="mono-meta" id="lb-meta"></div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="lb-close" type="button" aria-label="Close lightbox">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          <span>Close</span>
+        </button>
+      </div>
+      <div class="modal-body">
+        <img id="lb-img" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=" alt="Full resolution capture" />
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary btn-sm" id="lb-resend-photo" type="button">Resend Photo</button>
+        <button class="btn btn-primary btn-sm" id="lb-resend-hd" type="button">Resend HD PNG</button>
+        <button class="btn btn-danger btn-sm" id="lb-delete" type="button">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

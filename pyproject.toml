@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "screenpulse"
+version = "0.1.0"
+description = "Schedule and trigger Mac screen/window/region captures to Telegram with a local web dashboard, two-way bot, and agent-friendly CLI."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "httpx>=0.27.0",
+    "typer>=0.12.5",
+    "pillow>=10.4.0",
+    "croniter>=3.0.3",
+    "tomli-w>=1.0.0",
+    "pyobjc-framework-Quartz>=10.3; sys_platform == 'darwin'",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[project.scripts]
+screenpulse = "screenpulse.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/screenpulse"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

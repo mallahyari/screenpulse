@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="sp-bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22262c" />
+      <stop offset="100%" stop-color="#14161a" />
+    </linearGradient>
+    <linearGradient id="sp-pulse" x1="12" y1="32" x2="52" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f59e0b" />
+      <stop offset="50%" stop-color="#e07016" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#sp-bg)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="#ffffff" stroke-opacity="0.1" stroke-width="1.5" />
+
+  <!-- Viewfinder / crop-loupe corner brackets -->
+  <path d="M13 22V15.5C13 14.12 14.12 13 15.5 13H22" stroke="#f5f4f0" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M42 13H48.5C49.88 13 51 14.12 51 15.5V22" stroke="#f5f4f0" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M13 42V48.5C13 49.88 14.12 51 15.5 51H22" stroke="#f5f4f0" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M42 51H48.5C49.88 51 51 49.88 51 48.5V42" stroke="#f5f4f0" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Live pulse waveform -->
+  <path d="M12.5 34H21L24.5 39.5L30.5 19.5L36.5 44.5L41 29.5L44 34H51.5" stroke="url(#sp-pulse)" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Live indicator dot -->
+  <circle cx="44.5" cy="19.5" r="2.5" fill="#f59e0b" />
+</svg>
