@@ -49,11 +49,26 @@ Agents reply with `screenpulse notify --reply-to <id> "…"`, which threads unde
 `SCREENPULSE_SESSION_ID`). The hook reads `session_id` from its stdin. Both hash it to the same
 agent id.
 
+## Idle agents: answer from a fork
+
+An agent **idle at its prompt** runs no hooks, so queued messages wait until it next runs. When
+the target is an idle Claude Code session, the bot's confirmation includes **⚡ Answer now from a
+copy of this session**. Tapping it:
+
+1. claims the message, so the live session never receives it as a fresh instruction
+2. runs `claude -p --resume <session> --fork-session -- <prompt>` in the agent's project: a new
+   session with the full history, while the original session is left alone
+3. sends the copy's reply to Telegram (`⚡ [<agent> · copy]`)
+4. queues an FYI for the live session ("already handled, here's the reply, don't redo it"),
+   which it sees the next time it runs
+
+If the copy fails or times out, the message goes back into the live session's inbox. Forks run
+through the agent bridge, so they respect `agent.enabled`, the permission mode, the timeout and `/cancel`.
+
 ## Limits
 
-- An agent **idle at its prompt** runs no hooks, so it sees queued messages the next time it runs
-  (when you type in its terminal, or it resumes). Nothing can wake an idle interactive session from
-  outside.
+- An idle session itself can't be woken from outside: you get a fork's answer right away, and
+  the live session catches up when it next runs.
 - An agent blocked in one long foreground command (e.g. a 2-hour training step) sees messages when
   that command returns.
 - Agents without the hook depend on the model remembering to run `screenpulse inbox`.

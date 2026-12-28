@@ -1199,6 +1199,24 @@ class Database:
             ).fetchall()
         return sorted((self._row_to_inbox(r) for r in rows), key=lambda m: m.id)
 
+    def get_inbox_message(self, msg_id: int) -> InboxMessageRecord | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM inbox_messages WHERE id = ?", (int(msg_id),)).fetchone()
+        return self._row_to_inbox(row) if row else None
+
+    def claim_inbox_message(self, msg_id: int, *, via: str) -> InboxMessageRecord | None:
+        """Claim one queued message (None if it was already delivered)."""
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                UPDATE inbox_messages SET status = 'delivered', delivered_at = ?, delivered_via = ?
+                WHERE id = ? AND status = 'queued'
+                RETURNING *
+                """,
+                (utcnow_iso(), via, int(msg_id)),
+            ).fetchone()
+        return self._row_to_inbox(row) if row else None
+
     def list_inbox(
         self, *, agent_id: str | None = None, status: str | None = None, limit: int = 50
     ) -> list[InboxMessageRecord]:

@@ -372,3 +372,118 @@ def test_hook_install_creates_missing_settings(tmp_path):
     path = tmp_path / "new" / "settings.json"
     install_hook(path, python="/py")
     assert hook_status(path)["complete"] is True
+
+
+# ---------- answering idle agents from a fork ----------
+
+def _idle_agent(db, sid=SID):
+    handle_hook_event({"hook_event_name": "Stop", "session_id": sid, "cwd": "/work/qwen-run"}, db=db, env={})
+    return compute_agent_id("Claude Code", sid, None)
+
+
+def _enable_bridge(engine):
+    cfg = engine.get_config()
+    cfg.agent.enabled = True
+    save_config(cfg)
+
+
+async def test_fork_button_only_for_idle_claude_sessions(env):
+    engine, *_rest = env
+    db = engine.db
+    _enable_bridge(engine)
+    working = _hooked_agent(db, sid="working-1")
+    idle = _idle_agent(db)
+
+    ack = engine._queue_to_agent_id(idle, "merge it", source="telegram_text")
+    assert "idle right now" in ack.text
+    assert ack.reply_markup["inline_keyboard"][0][0]["callback_data"].startswith("fork:")
+
+    ack = engine._queue_to_agent_id(working, "hi", source="telegram_text")
+    assert [b["text"] for row in ack.reply_markup["inline_keyboard"] for b in row] == ["🔀 Switch"]
+
+    cfg = engine.get_config()
+    cfg.agent.enabled = False  # forks run through the agent bridge, so they respect its switch
+    save_config(cfg)
+    ack = engine._queue_to_agent_id(idle, "x", source="telegram_text")
+    assert all(not b["callback_data"].startswith("fork:") for row in ack.reply_markup["inline_keyboard"] for b in row)
+
+
+async def test_fork_answers_and_tells_live_session(env):
+    engine, poller, tg, db, monkeypatch, _home = env
+    _enable_bridge(engine)
+    agent_id = _idle_agent(db)
+    calls = []
+
+    async def fake_fork(*, session_id, cwd, prompt):
+        calls.append((session_id, cwd, prompt))
+        return "ok", "Merged PR #3 into main."
+
+    monkeypatch.setattr(engine.agent, "run_fork", fake_fork)
+    client = tg.client()
+    engine._set_sticky(agent_id)
+    await poller.handle_update(_plain("yes merge and push"), allowed_chat_id=CHAT, client=client)
+    fork_cb = _kb(tg.sent()[-1])[0][1]
+
+    await poller.handle_update(_cb(fork_cb), allowed_chat_id=CHAT, client=client)
+    await engine._fork_task
+
+    assert calls[0][0] == SID and calls[0][1] == "/work/qwen-run"
+    assert "yes merge and push" in calls[0][2] and "forked copy" in calls[0][2]
+    assert "⚡ [Claude Code · qwen-run · copy]" in tg.sent()[-1]["text"]
+    assert "Merged PR #3 into main." in tg.sent()[-1]["text"]
+
+    # The live session must not get the instruction again, only an FYI.
+    out = handle_hook_event({"hook_event_name": "UserPromptSubmit", "session_id": SID, "cwd": "/work/qwen-run"}, db=db, env={})
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "no action needed" in ctx and "Don't redo it" in ctx
+    assert "Act on it now" not in ctx
+
+    # Tapping the button again does nothing.
+    reply = await engine.handle_telegram_callback(fork_cb)
+    assert reply.toast == "The live session already picked it up"
+
+
+async def test_fork_failure_puts_message_back(env):
+    engine, poller, tg, db, monkeypatch, _home = env
+    _enable_bridge(engine)
+    agent_id = _idle_agent(db)
+
+    async def failing_fork(**_kwargs):
+        return "timeout", "⏱ timed out"
+
+    monkeypatch.setattr(engine.agent, "run_fork", failing_fork)
+    ack = engine._queue_to_agent_id(agent_id, "run the eval", source="telegram_text")
+    await engine.handle_telegram_callback(ack.reply_markup["inline_keyboard"][0][0]["callback_data"])
+    await engine._fork_task
+    assert [m.text for m in db.list_inbox(agent_id=agent_id, status="queued")] == ["run the eval"]
+    assert "couldn't answer (timeout)" in tg.sent()[-1]["text"]
+
+
+async def test_fork_refused_once_live_session_has_it(env):
+    engine, _poller, _tg, db, *_ = env
+    _enable_bridge(engine)
+    agent_id = _idle_agent(db)
+    ack = engine._queue_to_agent_id(agent_id, "status?", source="telegram_text")
+    fork_cb = ack.reply_markup["inline_keyboard"][0][0]["callback_data"]
+    handle_hook_event({"hook_event_name": "UserPromptSubmit", "session_id": SID, "cwd": "/w"}, db=db, env={})
+    reply = await engine.handle_telegram_callback(fork_cb)
+    assert reply.toast == "The live session already picked it up"
+    assert engine._fork_task is None
+
+
+async def test_run_fork_builds_resume_fork_command(env, tmp_path):
+    engine, _poller, _tg, _db, monkeypatch, _home = env
+    seen = {}
+
+    async def fake_execute(cmd, *, cwd, provider, binary, timeout):
+        seen.update(cmd=cmd, cwd=cwd)
+        return "ok", json.dumps({"result": "Loss is 1.84", "session_id": "new-fork-id"}), "", 0
+
+    monkeypatch.setattr("screenpulse.agent.resolve_agent_binary", lambda *a: "/bin/claude")
+    monkeypatch.setattr(engine.agent, "_execute", fake_execute)
+    status, reply = await engine.agent.run_fork(session_id=SID, cwd=str(tmp_path), prompt="-- status?")
+    assert (status, reply) == ("ok", "Loss is 1.84")
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("--resume") + 1] == SID and "--fork-session" in cmd
+    assert cmd[-2:] == ["--", "-- status?"]
+    assert seen["cwd"] == str(tmp_path)

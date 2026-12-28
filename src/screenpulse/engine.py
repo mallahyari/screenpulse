@@ -35,7 +35,13 @@ from screenpulse.config import AppConfig, get_captures_dir, load_config, save_co
 from screenpulse.db import CaptureRecord, Database, ScheduleRecord, utcnow_iso
 from screenpulse.durations import format_duration, parse_duration_seconds
 from screenpulse.human import HumanRequestError, HumanRequestService, parse_callback_data
-from screenpulse.inbox import agent_display, agent_state, delivery_note
+from screenpulse.inbox import (
+    FORK_SUMMARY_SOURCE,
+    agent_display,
+    agent_state,
+    delivery_note,
+    format_fork_summary,
+)
 from screenpulse.telegram import (
     BotReply,
     TelegramClient,
@@ -142,6 +148,7 @@ class ScreenPulseEngine:
         # Where plain messages go without asking, after the user picked once:
         # (agent_id or BRIDGE_TARGET, monotonic time of last use)
         self._sticky_target: tuple[str, float] | None = None
+        self._fork_task: asyncio.Task[None] | None = None
 
     def set_schedule_reload_callback(self, cb: Any) -> None:
         self._schedule_reload_callback = cb
@@ -881,14 +888,106 @@ class ScreenPulseEngine:
             intro += "\nI'll remember your pick for the next messages."
         return BotReply(text=intro, reply_markup=inline_keyboard(rows))
 
-    def _queue_to_agent_id(self, agent_id: str, text: str, *, source: str) -> str:
+    def _can_fork(self, agent: Any) -> bool:
+        """An idle Claude Code session can answer right away from a forked copy."""
+        return bool(
+            agent
+            and agent.session_id
+            and agent.label == "Claude Code"
+            and agent_state(agent) == "idle"
+            and self.get_config().agent.enabled
+        )
+
+    def _queue_to_agent_id(self, agent_id: str, text: str, *, source: str) -> BotReply:
+        """Queue a message in an agent's inbox; returns the confirmation (with Switch / fork buttons)."""
         agent = self.db.get_live_agent(agent_id)
         msg = self.db.enqueue_inbox(agent_id=agent_id, text=text, source=source)
         name = agent_display(agent) if agent else "the agent"
         self.db.log_event("info", "inbox", f"Queued message #{msg.id} for {name}: {text[:100]}")
         self.events.publish("inbox_changed", msg.to_dict())
         note = delivery_note(agent) if agent else ""
-        return f"📬 Sent to {name}. {note}".strip()
+        rows: list[list[tuple[str, str]]] = []
+        if self._can_fork(agent):
+            rows.append([("⚡ Answer now from a copy of this session", f"fork:{msg.id}")])
+        rows.append([("🔀 Switch", "to:switch")])
+        return BotReply(text=f"📬 Sent to {name}. {note}".strip(), reply_markup=inline_keyboard(rows))
+
+    async def _fork_answer(self, msg_id: int) -> BotReply:
+        msg = self.db.get_inbox_message(msg_id)
+        if msg is None:
+            return BotReply(toast="Message not found")
+        if msg.status != "queued":
+            return BotReply(toast="The live session already picked it up")
+        agent = self.db.get_live_agent(msg.agent_id)
+        if not self._can_fork(agent):
+            return BotReply(toast="The session is active again; it will answer itself")
+        if self.agent.is_running:
+            return BotReply(toast="The headless agent is busy. Try again in a moment.")
+        # Claim it now so the live session never receives it as a fresh instruction.
+        if self.db.claim_inbox_message(msg_id, via="fork") is None:
+            return BotReply(toast="The live session already picked it up")
+
+        name = agent_display(agent)
+        client = self.make_telegram_client()
+        prompt = (
+            "The user sent you this on Telegram while this session was idle:\n\n"
+            f"{msg.text}\n\n"
+            "You are a forked copy of the session, answering on its behalf; the original session "
+            "will be told what you did. Handle it (do the work if asked). Your final reply is sent "
+            "to the user on Telegram automatically, so write it as that message and do not run "
+            "`screenpulse notify` yourself."
+        )
+
+        async def _runner() -> None:
+            stop = asyncio.Event()
+
+            async def _typing() -> None:
+                while not stop.is_set():
+                    await client.send_chat_action("typing")
+                    try:
+                        await asyncio.wait_for(stop.wait(), timeout=4.5)
+                    except asyncio.TimeoutError:
+                        pass
+
+            typing_task = asyncio.create_task(_typing())
+            t0 = time.monotonic()
+            try:
+                try:
+                    status, reply = await self.agent.run_fork(
+                        session_id=agent.session_id, cwd=agent.cwd or str(Path.home()), prompt=prompt
+                    )
+                except AgentError as exc:
+                    status, reply = "error", str(exc)
+                secs = time.monotonic() - t0
+                if status == "ok":
+                    await client.send_long_message(f"⚡ [{name} · copy] ({secs:.0f}s)\n\n{reply}")
+                    self.db.enqueue_inbox(
+                        agent_id=msg.agent_id,
+                        text=format_fork_summary(msg.text, reply),
+                        source=FORK_SUMMARY_SOURCE,
+                    )
+                else:
+                    # Give the message back to the live session so it isn't lost.
+                    self.db.enqueue_inbox(agent_id=msg.agent_id, text=msg.text, source=msg.source)
+                    await client.send_long_message(
+                        f"⚠️ The copy of {name} couldn't answer ({status}): {reply}\n"
+                        "Your message is back in the live session's inbox."
+                    )
+            except Exception as exc:
+                logger.exception("Fork answer failed")
+                self.db.enqueue_inbox(agent_id=msg.agent_id, text=msg.text, source=msg.source)
+                await client.send_message(f"⚠️ Fork failed: {exc}. Your message is back in the inbox.")
+            finally:
+                stop.set()
+                typing_task.cancel()
+
+        self._fork_task = asyncio.create_task(_runner(), name="inbox-fork-answer")
+        self.db.log_event("info", "inbox", f"Answering message #{msg.id} from a fork of {name}")
+        return BotReply(
+            text=f"⚡ A copy of {name} (same history) is answering now. The live session will be told.",
+            edit=True,
+            toast="Answering from a copy",
+        )
 
     async def _route_held_message(self, data: str) -> BotReply:
         if data.startswith("hri:"):
@@ -903,12 +1002,10 @@ class ScreenPulseEngine:
                 return BotReply(text="That agent is no longer known. Use /to to pick another.", edit=True)
             ack = self._queue_to_agent_id(agent_id, text, source="telegram_text")
             self._set_sticky(agent_id)
-            return BotReply(
-                text=f"{ack}\n💬 Your next messages go here too (until you switch, or 30 min idle).",
-                edit=True,
-                reply_markup=self._switch_keyboard(),
-                toast="Sent",
-            )
+            ack.text += "\n💬 Your next messages go here too (until you switch, or 30 min idle)."
+            ack.edit = True
+            ack.toast = "Sent"
+            return ack
 
         if data.startswith("hra:"):
             try:
@@ -958,10 +1055,7 @@ class ScreenPulseEngine:
         sticky = self._get_sticky()
         if sticky and sticky != self.BRIDGE_TARGET:
             self._set_sticky(sticky)
-            return BotReply(
-                text=self._queue_to_agent_id(sticky, text, source="telegram_text"),
-                reply_markup=self._switch_keyboard(),
-            )
+            return self._queue_to_agent_id(sticky, text, source="telegram_text")
         if sticky == self.BRIDGE_TARGET and agent_allowed:
             self._set_sticky(sticky)
             return await self._dispatch_telegram_agent(text)
@@ -996,7 +1090,7 @@ class ScreenPulseEngine:
             return None
         ack = self._queue_to_agent_id(agent_id, text, source="telegram_reply")
         self._set_sticky(agent_id)
-        return BotReply(text=ack, reply_markup=self._switch_keyboard())
+        return ack
 
     def _build_agents_reply(self, *, edit: bool = False) -> BotReply:
         agents = self.db.list_live_agents()
@@ -1099,6 +1193,12 @@ class ScreenPulseEngine:
 
         if data.startswith("to:"):
             return await self._start_message_to_agent(data[3:])
+
+        if data.startswith("fork:"):
+            try:
+                return await self._fork_answer(int(data[5:]))
+            except ValueError:
+                return BotReply(toast="Invalid button")
 
         hr = parse_callback_data(data)
         if hr is not None:

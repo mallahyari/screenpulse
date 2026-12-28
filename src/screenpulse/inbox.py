@@ -126,8 +126,26 @@ def delivery_note(agent: LiveAgentRecord) -> str:
     )
 
 
+FORK_SUMMARY_SOURCE = "fork_summary"
+
+
+def format_fork_summary(user_text: str, reply: str) -> str:
+    clipped = reply if len(reply) <= 1500 else reply[:1500] + "…"
+    return (
+        f"While you were idle, the user sent: «{user_text}». A forked copy of this session (same "
+        f"history) already handled it and replied on Telegram: «{clipped}». Any changes it made "
+        "are already in the working tree. Don't redo it; just take it into account."
+    )
+
+
 def format_inbox_context(messages: list[InboxMessageRecord]) -> str:
     """Text handed to the agent (hook additionalContext / Stop reason / `inbox` output)."""
+    fyi = [m for m in messages if m.source == FORK_SUMMARY_SOURCE]
+    messages = [m for m in messages if m.source != FORK_SUMMARY_SOURCE]
+    if not messages:
+        return "📬 ScreenPulse inbox, for your information (no action needed):\n\n" + "\n\n".join(
+            m.text for m in fyi
+        )
     lines = [
         f"📬 The user sent you {'a message' if len(messages) == 1 else f'{len(messages)} messages'} "
         "on Telegram (ScreenPulse inbox) while you were working:",
@@ -146,6 +164,8 @@ def format_inbox_context(messages: list[InboxMessageRecord]) -> str:
         f'`screenpulse notify{reply_flag} "<your reply>"`. '
         "If it changes your instructions, follow it and confirm the same way.",
     ]
+    if fyi:
+        lines += ["", "For your information (already handled, no action needed):", *[m.text for m in fyi]]
     return "\n".join(lines)
 
 
