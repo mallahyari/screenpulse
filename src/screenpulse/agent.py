@@ -272,7 +272,8 @@ def build_agent_command(
             cmd.extend(["--resume", session_id])
         if model.strip():
             cmd.extend(["--model", model.strip()])
-        cmd.append(prompt)
+        # "--" ends option parsing so a prompt like "--help" or "- fix tests" is never read as a flag.
+        cmd.extend(["--", prompt])
         return cmd
 
     if prov == "pi":

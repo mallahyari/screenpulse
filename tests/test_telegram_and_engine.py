@@ -317,4 +317,4 @@ async def test_telegram_interactive_keyboards_and_callbacks(tmp_path, monkeypatc
         allowed_chat_id="777888",
         client=client,
     )
-    assert engine.get_config().agent.continue_latest is False
+    assert engine.get_config().agent.continue_latest is True  # toggled from the new default (off)

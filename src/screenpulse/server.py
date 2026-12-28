@@ -40,6 +40,68 @@ from screenpulse.telegram import TelegramBotPoller, TelegramClient, TelegramErro
 
 WEB_DIR = Path(__file__).parent / "web"
 
+LOOPBACK_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "::1"})
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _hostname(value: str) -> str:
+    """Extract the lowercase hostname from a Host header or Origin URL (ports/brackets stripped)."""
+    raw = value.strip().lower()
+    if "://" in raw:
+        raw = raw.split("://", 1)[1]
+    raw = raw.split("/", 1)[0]
+    if raw.startswith("["):  # IPv6 literal: [::1]:7842
+        return raw[1:].split("]", 1)[0]
+    return raw.rsplit(":", 1)[0] if raw.count(":") == 1 else raw
+
+
+class LocalOriginGuard:
+    """Reject DNS-rebinding and cross-site requests against the local dashboard/API.
+
+    - Every request must carry a Host header naming a loopback address (or the configured
+      bind host). A rebinding attack arrives with Host: attacker.example and is refused.
+    - State-changing requests that carry an Origin header must come from an allowed host,
+      so a page on another site cannot POST to /api/... (CSRF). CLI/httpx callers send no
+      Origin and are unaffected.
+    """
+
+    def __init__(self, app: Any, *, extra_hosts: set[str] | None = None) -> None:
+        self.app = app
+        self.allowed = set(LOOPBACK_HOSTNAMES) | {h.lower() for h in (extra_hosts or set())}
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+        reason = None
+        if _hostname(headers.get("host", "")) not in self.allowed:
+            reason = "Host not allowed"
+        elif scope.get("method", "GET").upper() not in SAFE_METHODS:
+            origin = headers.get("origin")
+            if origin is not None and _hostname(origin) not in self.allowed:
+                reason = "Cross-origin request refused"
+            elif origin is None and headers.get("sec-fetch-site") == "cross-site":
+                reason = "Cross-site request refused"
+        if reason is None:
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        body = f'{{"detail":"{reason}"}}'.encode()
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 403,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode()),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
 
 # ---------- Request Models ----------
 
@@ -200,6 +262,9 @@ def create_app(
                 await scheduler.stop()
 
     app = FastAPI(title="ScreenPulse", version=__version__, lifespan=lifespan)
+    bind_host = load_config().server.host.strip().lower()
+    extra_hosts = {bind_host} if bind_host and bind_host not in ("0.0.0.0", "::") else set()
+    app.add_middleware(LocalOriginGuard, extra_hosts=extra_hosts)
     app.state.engine = engine
     app.state.scheduler = scheduler
     app.state.bot_poller = bot_poller
