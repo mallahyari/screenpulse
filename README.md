@@ -80,11 +80,21 @@ The source of the diagram is [`docs/architecture.html`](docs/architecture.html);
 
 ## Install
 
+Install straight from GitHub:
+
+```bash
+uv tool install git+https://github.com/mallahyari/screenpulse
+screenpulse --help
+```
+
+Update later with `uv tool upgrade screenpulse`.
+
+Or clone it, if you want to change the code or link the agent skill from your checkout:
+
 ```bash
 git clone https://github.com/mallahyari/screenpulse.git
 cd screenpulse
 uv tool install -e .
-screenpulse --help
 ```
 
 ## Quick start
