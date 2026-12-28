@@ -103,7 +103,7 @@ async def test_fastapi_dashboard_and_rest_api(tmp_path, monkeypatch):
     )
 
     transport = httpx.ASGITransport(app=fastapi_app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:7842") as client:
         # Dashboard HTML served
         home = await client.get("/")
         assert home.status_code == 200
@@ -213,3 +213,33 @@ def test_cli_json_contracts(tmp_path, monkeypatch):
     r_del = runner.invoke(cli_app, ["schedule", "delete", "agent-watch", "--json"])
     assert r_del.exit_code == 0
     assert json.loads(r_del.stdout)["ok"] is True
+
+
+async def test_local_origin_guard_blocks_rebinding_and_csrf(tmp_path, monkeypatch):
+    monkeypatch.setenv("SCREENPULSE_HOME", str(tmp_path))
+    fastapi_app = create_app(db=Database(tmp_path / "g.db"), enable_background=False, enable_bot=False)
+    transport = httpx.ASGITransport(app=fastapi_app)
+
+    # DNS rebinding: request reaches 127.0.0.1 but the browser sends the attacker's Host.
+    async with httpx.AsyncClient(transport=transport, base_url="http://evil.example:7842") as client:
+        assert (await client.get("/api/status")).status_code == 403
+        r = await client.post("/api/agent/ask", json={"prompt": "hello"})
+        assert r.status_code == 403
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:7842") as client:
+        # Cross-site POST from another page (CSRF) is refused, even without a body.
+        r = await client.post("/api/scheduler/pause", headers={"Origin": "https://evil.example"})
+        assert r.status_code == 403
+        r = await client.post("/api/agent/cancel", headers={"Sec-Fetch-Site": "cross-site"})
+        assert r.status_code == 403
+        r = await client.post("/api/agent/cancel", headers={"Origin": "null"})
+        assert r.status_code == 403
+
+        # Same-origin dashboard and Origin-less CLI callers still work.
+        r = await client.post("/api/agent/cancel", headers={"Origin": "http://localhost:7842"})
+        assert r.status_code == 200
+        assert (await client.post("/api/scheduler/reload")).status_code == 200
+        assert (await client.get("/api/status")).status_code == 200
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://[::1]:7842") as client:
+        assert (await client.get("/api/status")).status_code == 200

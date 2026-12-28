@@ -40,7 +40,7 @@ def test_build_agent_command_claude_and_pi():
     assert "--permission-prompts" in c1 and "none" in c1
     assert "--model" in c1 and "sonnet" in c1
     assert "--resume" not in c1
-    assert c1[-1] == "check logs"
+    assert c1[-2:] == ["--", "check logs"]
 
     c2 = build_agent_command(
         provider="claude",
@@ -273,13 +273,13 @@ async def test_telegram_plain_text_and_agent_api(tmp_path, monkeypatch):
     msgs = db.list_agent_messages()
     assert len(msgs) == 1
     assert msgs[0].prompt == "check status"
-    assert msgs[0].reply == "echo:check status|cont=True|resumed=False"
+    assert msgs[0].reply == "echo:check status|cont=False|resumed=False"  # continue_latest is off by default
     assert any("check+status" in t or "check%20status" in t for t in sent_texts)
 
     # FastAPI agent endpoints
     fastapi_app = create_app(db=db, enable_background=False, enable_bot=False)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=fastapi_app), base_url="http://test"
+        transport=httpx.ASGITransport(app=fastapi_app), base_url="http://127.0.0.1:7842"
     ) as http:
         st = await http.get("/api/agent/status")
         assert st.status_code == 200

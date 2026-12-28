@@ -100,7 +100,9 @@ class AgentConfig:
     model: str = ""
     timeout_seconds: int = 300
     plain_text_to_agent: bool = True
-    continue_latest: bool = True
+    # When true, Telegram/dashboard prompts continue the most recent CLI session in the
+    # project directory, which may be one you have open in a terminal. Off by default.
+    continue_latest: bool = False
 
 
 @dataclass
@@ -167,7 +169,7 @@ class AppConfig:
                 model=str(ag.get("model", "") or ""),
                 timeout_seconds=int(ag.get("timeout_seconds", 300)),
                 plain_text_to_agent=bool(ag.get("plain_text_to_agent", True)),
-                continue_latest=bool(ag.get("continue_latest", True)),
+                continue_latest=bool(ag.get("continue_latest", False)),
             ),
         )
 
