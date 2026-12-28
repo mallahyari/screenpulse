@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ScreenPulse system design</title>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f4f0;   /* daylight-paper */
+      --color-ink:     #17191d;   /* ink-primary */
+      --color-muted:   #545a64;   /* ink-secondary */
+      --color-accent:  #b8580e;   /* film-amber */
+      --font-sans:     'Manrope', system-ui, sans-serif;
+      --font-mono:     'JetBrains Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1280px; width: 100%; }
+
+
+    h1 {
+      font-family: var(--font-sans);
+      font-size: 1.375rem;
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      line-height: 1.25;
+      color: var(--color-ink);
+      margin-bottom: 0.5rem;
+    }
+
+    .subtitle {
+      font-size: 0.875rem;
+      color: var(--color-muted);
+      margin-bottom: 1.5rem;
+      max-width: 60rem;
+    }
+
+    svg { width: 100%; min-width: 900px; display: block; }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <h1>ScreenPulse system design</h1>
+    <p class="subtitle">One local daemon owns Telegram and the shared SQLite state. Your messages reach the running Claude Code session through its inbox and hook; agents reach you through the CLI.</p>
+
+    <svg viewBox="0 48 1280 632" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="screenpulse-architecture-title screenpulse-architecture-desc">
+      <title id="screenpulse-architecture-title">ScreenPulse system design</title>
+      <desc id="screenpulse-architecture-desc">Architecture of ScreenPulse: a local daemon polls Telegram, serves the web dashboard, captures the screen and spawns headless agents, and keeps shared state in SQLite, which a Claude Code hook reads to deliver your Telegram messages to the running session, while agents use the screenpulse CLI to notify you, ask questions and register themselves.</desc>
+      <defs>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#545a64"/></marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#b8580e"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+      </defs>
+
+      <rect x="0" y="0" width="1280" height="680" fill="#f5f4f0"/>
+
+      <!-- ============ ZONE: your Mac ============ -->
+      <rect x="340" y="64" width="916" height="520" rx="8" fill="rgba(23,25,29,0.02)" stroke="rgba(23,25,29,0.10)" stroke-width="0.8"/>
+      <rect x="356" y="68" width="144" height="12" rx="2" fill="#f5f4f0"/>
+      <text x="428" y="77" fill="rgba(23,25,29,0.45)" font-size="7" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.14em">YOUR MAC · LOCAL ONLY</text>
+
+      <!-- ============ ARROWS (drawn before nodes) ============ -->
+
+      <!-- Daemon → Telegram: send messages, photos, questions -->
+      <line x1="372" y1="288" x2="240" y2="288" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <rect x="280" y="268" width="48" height="12" rx="2" fill="#f5f4f0"/>
+      <text x="304" y="277" fill="#2e5aa8" font-size="8" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.06em">SEND</text>
+
+      <!-- Telegram → Daemon: long-poll updates (your messages, button taps) -->
+      <line x1="240" y1="336" x2="372" y2="336" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <rect x="272" y="316" width="64" height="12" rx="2" fill="#f5f4f0"/>
+      <text x="304" y="325" fill="#2e5aa8" font-size="8" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.06em">UPDATES</text>
+
+      <!-- Dashboard → Daemon: REST + SSE -->
+      <line x1="472" y1="168" x2="472" y2="248" stroke="#545a64" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="480" y="200" width="64" height="12" rx="2" fill="#f5f4f0"/>
+      <text x="512" y="209" fill="#686d76" font-size="8" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.06em">REST · SSE</text>
+
+      <!-- Daemon → SQLite: queue messages, questions, schedules -->
+      <line x1="572" y1="308" x2="704" y2="308" stroke="#545a64" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="604" y="288" width="68" height="12" rx="2" fill="#f5f4f0"/>
+      <text x="638" y="297" fill="#686d76" font-size="8" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.06em">QUEUE · STATE</text>
+
+      <!-- SQLite → Claude Code session: hook claims the inbox -->
+      <line x1="904" y1="308" x2="1036" y2="308" stroke="#545a64" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="932" y="288" width="76" height="12" rx="2" fill="#f5f4f0"/>
+      <text x="970" y="297" fill="#686d76" font-size="8" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.06em">HOOK · CLAIM</text>
+
+      <!-- Daemon → Screen capture -->
+      <line x1="432" y1="376" x2="432" y2="472" stroke="#545a64" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="360" y="412" width="64" height="12" rx="2" fill="#f5f4f0"/>
+      <text x="392" y="421" fill="#686d76" font-size="8" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.06em">CAPTURE</text>
+
+      <!-- Daemon → Headless agents: agent bridge + idle forks -->
+      <path d="M 572,364 H 736 Q 744,364 744,372 V 472" fill="none" stroke="#545a64" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="604" y="344" width="68" height="12" rx="2" fill="#f5f4f0"/>
+      <text x="638" y="353" fill="#686d76" font-size="8" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.06em">SPAWN · FORK</text>
+
+      <!-- Claude Code session → CLI: the agent runs screenpulse commands -->
+      <line x1="1136" y1="360" x2="1136" y2="472" stroke="#545a64" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="1144" y="408" width="36" height="12" rx="2" fill="#f5f4f0"/>
+      <text x="1162" y="417" fill="#686d76" font-size="8" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.06em">RUNS</text>
+
+      <!-- CLI → SQLite: register agent, read inbox -->
+      <path d="M 1100,472 V 416 Q 1100,408 1092,408 H 872 Q 864,408 864,400 V 344" fill="none" stroke="#545a64" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="952" y="388" width="56" height="12" rx="2" fill="#f5f4f0"/>
+      <text x="980" y="397" fill="#686d76" font-size="8" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.06em">REGISTER</text>
+
+      <!-- CLI → Daemon: ask-human long-poll over HTTP (hops over the spawn path) -->
+      <path d="M 1060,472 V 432 Q 1060,424 1052,424 H 752 a 8,8 0 0,0 -16,0 H 540 Q 532,424 532,416 V 376" fill="none" stroke="#545a64" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="592" y="404" width="96" height="12" rx="2" fill="#f5f4f0"/>
+      <text x="640" y="413" fill="#686d76" font-size="8" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.06em">ASK-HUMAN · HTTP</text>
+
+      <!-- CLI → Telegram: notify and snap send directly -->
+      <path d="M 1136,552 V 560 Q 1136,568 1128,568 H 148 Q 140,568 140,560 V 360" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <rect x="596" y="548" width="88" height="12" rx="2" fill="#f5f4f0"/>
+      <text x="640" y="557" fill="#2e5aa8" font-size="8" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.06em">NOTIFY · SNAP</text>
+
+      <!-- ============ NODES ============ -->
+
+      <!-- Telegram (external) -->
+      <rect x="40" y="264" width="200" height="96" rx="6" fill="#f5f4f0"/>
+      <rect x="40" y="264" width="200" height="96" rx="6" fill="rgba(23,25,29,0.03)" stroke="rgba(23,25,29,0.30)" stroke-width="1"/>
+      <rect x="48" y="270" width="28" height="12" rx="2" fill="transparent" stroke="rgba(23,25,29,0.30)" stroke-width="0.8"/>
+      <text x="62" y="279" fill="rgba(23,25,29,0.60)" font-size="7" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.08em">EXT</text>
+      <text x="140" y="308" fill="#17191d" font-size="12" font-weight="700" font-family="'Manrope', sans-serif" text-anchor="middle">Telegram</text>
+      <text x="140" y="324" fill="#545a64" font-size="9" font-family="'JetBrains Mono', monospace" text-anchor="middle">Bot API · your phone</text>
+      <text x="140" y="340" fill="#686d76" font-size="9" font-family="'JetBrains Mono', monospace" text-anchor="middle">chat-id allowlist</text>
+
+      <!-- Web dashboard (input) -->
+      <rect x="372" y="104" width="200" height="64" rx="6" fill="#f5f4f0"/>
+      <rect x="372" y="104" width="200" height="64" rx="6" fill="rgba(84,90,100,0.10)" stroke="#686d76" stroke-width="1"/>
+      <rect x="380" y="110" width="20" height="12" rx="2" fill="transparent" stroke="rgba(104,109,118,0.50)" stroke-width="0.8"/>
+      <text x="390" y="119" fill="#686d76" font-size="7" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.08em">UI</text>
+      <text x="472" y="140" fill="#17191d" font-size="12" font-weight="700" font-family="'Manrope', sans-serif" text-anchor="middle">Web dashboard</text>
+      <text x="472" y="156" fill="#545a64" font-size="9" font-family="'JetBrains Mono', monospace" text-anchor="middle">browser · 127.0.0.1:7842</text>
+
+      <!-- ScreenPulse daemon (focal) -->
+      <rect x="372" y="248" width="200" height="128" rx="6" fill="#f5f4f0"/>
+      <rect x="372" y="248" width="200" height="128" rx="6" fill="rgba(184,88,14,0.08)" stroke="#b8580e" stroke-width="1.2"/>
+      <rect x="380" y="254" width="32" height="12" rx="2" fill="transparent" stroke="rgba(184,88,14,0.50)" stroke-width="0.8"/>
+      <text x="396" y="263" fill="#8a3f06" font-size="7" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CORE</text>
+      <text x="472" y="296" fill="#17191d" font-size="12" font-weight="700" font-family="'Manrope', sans-serif" text-anchor="middle">ScreenPulse daemon</text>
+      <text x="472" y="312" fill="#545a64" font-size="9" font-family="'JetBrains Mono', monospace" text-anchor="middle">screenpulse serve · FastAPI</text>
+      <text x="472" y="336" fill="#686d76" font-size="9" font-family="'JetBrains Mono', monospace" text-anchor="middle">scheduler · Telegram poller</text>
+      <text x="472" y="352" fill="#686d76" font-size="9" font-family="'JetBrains Mono', monospace" text-anchor="middle">ask-human · agent bridge</text>
+
+      <!-- SQLite (store) -->
+      <rect x="704" y="272" width="200" height="72" rx="6" fill="#f5f4f0"/>
+      <rect x="704" y="272" width="200" height="72" rx="6" fill="rgba(23,25,29,0.05)" stroke="#545a64" stroke-width="1"/>
+      <rect x="712" y="278" width="36" height="12" rx="2" fill="transparent" stroke="rgba(84,90,100,0.40)" stroke-width="0.8"/>
+      <text x="730" y="287" fill="#545a64" font-size="7" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.08em">STORE</text>
+      <text x="804" y="312" fill="#17191d" font-size="12" font-weight="700" font-family="'Manrope', sans-serif" text-anchor="middle">SQLite state</text>
+      <text x="804" y="328" fill="#545a64" font-size="9" font-family="'JetBrains Mono', monospace" text-anchor="middle">inbox · questions · agents</text>
+
+      <!-- Claude Code session (focal) -->
+      <rect x="1036" y="264" width="200" height="96" rx="6" fill="#f5f4f0"/>
+      <rect x="1036" y="264" width="200" height="96" rx="6" fill="rgba(184,88,14,0.08)" stroke="#b8580e" stroke-width="1.2"/>
+      <rect x="1044" y="270" width="36" height="12" rx="2" fill="transparent" stroke="rgba(184,88,14,0.50)" stroke-width="0.8"/>
+      <text x="1062" y="279" fill="#8a3f06" font-size="7" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.08em">AGENT</text>
+      <text x="1136" y="304" fill="#17191d" font-size="12" font-weight="700" font-family="'Manrope', sans-serif" text-anchor="middle">Claude Code session</text>
+      <text x="1136" y="320" fill="#545a64" font-size="9" font-family="'JetBrains Mono', monospace" text-anchor="middle">interactive · in your terminal</text>
+      <text x="1136" y="336" fill="#686d76" font-size="9" font-family="'JetBrains Mono', monospace" text-anchor="middle">+ ScreenPulse hook</text>
+
+      <!-- Screen capture (external OS service) -->
+      <rect x="372" y="472" width="200" height="64" rx="6" fill="#f5f4f0"/>
+      <rect x="372" y="472" width="200" height="64" rx="6" fill="rgba(23,25,29,0.03)" stroke="rgba(23,25,29,0.30)" stroke-width="1"/>
+      <rect x="380" y="478" width="36" height="12" rx="2" fill="transparent" stroke="rgba(23,25,29,0.30)" stroke-width="0.8"/>
+      <text x="398" y="487" fill="rgba(23,25,29,0.60)" font-size="7" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.08em">MACOS</text>
+      <text x="472" y="508" fill="#17191d" font-size="12" font-weight="700" font-family="'Manrope', sans-serif" text-anchor="middle">Screen capture</text>
+      <text x="472" y="524" fill="#545a64" font-size="9" font-family="'JetBrains Mono', monospace" text-anchor="middle">screencapture · Quartz</text>
+
+      <!-- Headless agents (optional / one-shot) -->
+      <rect x="704" y="472" width="200" height="64" rx="6" fill="#f5f4f0"/>
+      <rect x="704" y="472" width="200" height="64" rx="6" fill="rgba(23,25,29,0.02)" stroke="rgba(23,25,29,0.20)" stroke-width="1" stroke-dasharray="4,3"/>
+      <rect x="712" y="478" width="48" height="12" rx="2" fill="transparent" stroke="rgba(23,25,29,0.25)" stroke-width="0.8"/>
+      <text x="736" y="487" fill="rgba(23,25,29,0.55)" font-size="7" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.08em">ONE-SHOT</text>
+      <text x="804" y="508" fill="#17191d" font-size="12" font-weight="700" font-family="'Manrope', sans-serif" text-anchor="middle">Headless agents</text>
+      <text x="804" y="524" fill="#545a64" font-size="9" font-family="'JetBrains Mono', monospace" text-anchor="middle">claude -p · --fork-session</text>
+
+      <!-- screenpulse CLI (backend) -->
+      <rect x="1036" y="472" width="200" height="80" rx="6" fill="#f5f4f0"/>
+      <rect x="1036" y="472" width="200" height="80" rx="6" fill="#ffffff" stroke="#17191d" stroke-width="1"/>
+      <rect x="1044" y="478" width="24" height="12" rx="2" fill="transparent" stroke="rgba(23,25,29,0.40)" stroke-width="0.8"/>
+      <text x="1056" y="487" fill="rgba(23,25,29,0.70)" font-size="7" font-family="'JetBrains Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CLI</text>
+      <text x="1136" y="508" fill="#17191d" font-size="12" font-weight="700" font-family="'Manrope', sans-serif" text-anchor="middle">screenpulse CLI</text>
+      <text x="1136" y="524" fill="#545a64" font-size="9" font-family="'JetBrains Mono', monospace" text-anchor="middle">notify · snap · ask-human</text>
+      <text x="1136" y="540" fill="#686d76" font-size="9" font-family="'JetBrains Mono', monospace" text-anchor="middle">inbox · also pi, Codex, scripts</text>
+
+      <!-- ============ LEGEND ============ -->
+      <line x1="40" y1="616" x2="1240" y2="616" stroke="rgba(23,25,29,0.10)" stroke-width="0.8"/>
+      <text x="40" y="644" fill="#545a64" font-size="8" font-family="'JetBrains Mono', monospace" letter-spacing="0.14em">LEGEND</text>
+
+      <rect x="120" y="632" width="20" height="16" rx="3" fill="rgba(184,88,14,0.08)" stroke="#b8580e" stroke-width="1"/>
+      <text x="148" y="644" fill="#545a64" font-size="8" font-family="'JetBrains Mono', monospace">Focal</text>
+
+      <rect x="212" y="632" width="20" height="16" rx="3" fill="#ffffff" stroke="#17191d" stroke-width="1"/>
+      <text x="240" y="644" fill="#545a64" font-size="8" font-family="'JetBrains Mono', monospace">Service</text>
+
+      <rect x="312" y="632" width="20" height="16" rx="3" fill="rgba(23,25,29,0.05)" stroke="#545a64" stroke-width="1"/>
+      <text x="340" y="644" fill="#545a64" font-size="8" font-family="'JetBrains Mono', monospace">Store</text>
+
+      <rect x="400" y="632" width="20" height="16" rx="3" fill="rgba(23,25,29,0.03)" stroke="rgba(23,25,29,0.30)" stroke-width="1"/>
+      <text x="428" y="644" fill="#545a64" font-size="8" font-family="'JetBrains Mono', monospace">External</text>
+
+      <rect x="504" y="632" width="20" height="16" rx="3" fill="rgba(84,90,100,0.10)" stroke="#686d76" stroke-width="1"/>
+      <text x="532" y="644" fill="#545a64" font-size="8" font-family="'JetBrains Mono', monospace">User interface</text>
+
+      <rect x="636" y="632" width="20" height="16" rx="3" fill="rgba(23,25,29,0.02)" stroke="rgba(23,25,29,0.20)" stroke-width="1" stroke-dasharray="4,3"/>
+      <text x="664" y="644" fill="#545a64" font-size="8" font-family="'JetBrains Mono', monospace">One-shot process</text>
+
+      <line x1="780" y1="640" x2="812" y2="640" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <text x="820" y="644" fill="#545a64" font-size="8" font-family="'JetBrains Mono', monospace">Telegram Bot API</text>
+
+      <line x1="936" y1="640" x2="968" y2="640" stroke="#545a64" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <text x="976" y="644" fill="#545a64" font-size="8" font-family="'JetBrains Mono', monospace">Local call / data</text>
+    </svg>
+  </div>
+</body>
+</html>

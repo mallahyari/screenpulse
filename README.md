@@ -92,6 +92,13 @@ message is stored in the agent's inbox (SQLite). The hook hands it to the agent 
 tool call. If the agent was about to finish, the hook keeps it going so it can respond. Agents
 reply with `screenpulse notify --reply-to <id> "..."`. If the agent is idle at its prompt, tap **⚡ Answer now from a copy of this session**: a forked copy with the same history answers right away, and the live session is told what it did.
 
+## Architecture
+
+One local daemon (`screenpulse serve`) owns Telegram, the scheduler and the HTTP API, and keeps shared
+state in SQLite. Your Telegram messages reach a running Claude Code session through its inbox and the
+hook; agents reach you through the `screenpulse` CLI. Open [`docs/architecture.html`](docs/architecture.html)
+in a browser for the system diagram.
+
 ## Installing the Agent Skill (Claude Code / pi / Codex)
 
 Symlink `SKILL.md` into your agent skills directory, e.g.:

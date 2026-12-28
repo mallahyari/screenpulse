@@ -16,3 +16,4 @@ build/
 # Local tooling state
 .claude/settings.local.json
 .memsearch/
+.diagram-design
