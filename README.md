@@ -11,7 +11,9 @@ already working in your terminal.
 You control it from a **local web dashboard**, a **two-way Telegram bot**, and an **agent-friendly CLI**
 (Claude Code, Codex, pi, shell scripts).
 
-![ScreenPulse dashboard: capture controls, recent captures, and active schedules](docs/images/dashboard.png)
+[![Watch the 30-second ScreenPulse demo: an agent reports progress, asks a question, and you answer from your phone](docs/images/demo-poster.jpg)](docs/demo.mp4)
+
+**[▶ Watch the 30-second demo](docs/demo.mp4)**
 
 ## Contents
 
@@ -125,6 +127,8 @@ uv tool install -e .
    ```
 
 ## Web dashboard
+
+![ScreenPulse dashboard: capture controls, recent captures, and active schedules](docs/images/dashboard.png)
 
 The dashboard at **http://127.0.0.1:7842** has these pages:
 
