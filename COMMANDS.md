@@ -38,6 +38,8 @@ One-off commands like `snap`, `notify`, `displays`, `windows`, `doctor`, and `aw
 screenpulse snap --display 1
 screenpulse notify "Training run finished!"
 ```
+`ask-human` and `human wait` need the daemon, because it receives your answer from Telegram.
+
 Schedule commands (`schedule add/pause/resume/delete`) write to `~/.screenpulse/screenpulse.db` and automatically notify the running server to reload immediately.
 
 ---
@@ -47,12 +49,12 @@ Schedule commands (`schedule add/pause/resume/delete`) write to `~/.screenpulse/
 | Area / Tab | What It Does |
 | --- | --- |
 | **Top Bar** | Live status pills (Telegram, Bot Polling, Scheduler), global **Pause/Resume All**, and **Keep Awake** toggle with timeout (`1h`, `2h`, `4h`, `8h`). |
-| **Quick Snap** | Take an instant screenshot of any display, window, or region (`x,y,w,h`) with optional caption, **HD PNG** toggle, or local-only save. Also send quick text notes and view live activity logs. |
-| **Targets & Crop** | Preview any connected display or visible window, **drag a crop box** around your terminal/log pane, and snap it immediately, turn it into a schedule, or copy its `--region` CLI command. |
+| **Monitor Desk** | Take an instant screenshot of any display, window, or region (`x,y,w,h`) with optional caption, **HD PNG** toggle, or local-only save. Also send quick text notes and view live activity logs. |
+| **Targets & Loupe** | Preview any connected display or visible window, **drag a crop box** around your terminal/log pane, and snap it immediately, turn it into a schedule, or copy its `--region` CLI command. |
 | **Schedules** | Create, enable/disable, run-now, or delete interval/cron schedules with optional auto-stop (`--until`), skip-unchanged diffing, and stall alerts. |
-| **History** | Browse past screenshots filtered by source (`schedule`, `cli`, `dashboard`, `telegram`), zoom in the lightbox, **Resend as Photo**, **Resend as HD PNG**, or delete. |
+| **Contact Sheet** | Browse past screenshots filtered by source (`schedule`, `cli`, `dashboard`, `telegram`), zoom in the lightbox, **Resend as Photo**, **Resend as HD PNG**, or delete. |
 | **Agent Bridge** | Live chat with your headless coding agent (`claude -p` / `pi -p`) synced with Telegram: switch project folder, pick provider & permission mode, start a fresh session, or cancel a running turn. |
-| **Settings & Agent CLI** | Configure Telegram bot token & auto-detect `chat_id`, test Telegram connection, tune JPEG/retention/lock/agent bridge settings, run **Doctor** checks, and copy AI agent CLI commands. |
+| **Settings & Doctor** | Configure Telegram bot token & auto-detect `chat_id`, test Telegram connection, tune JPEG/retention/lock/agent bridge settings, run **Doctor** checks, and copy AI agent CLI commands. |
 
 ---
 
@@ -150,6 +152,9 @@ screenpulse notify "Checkpoint saved" --silent
 ```
 | Flag | Description |
 | --- | --- |
+| `--reply-to INT` | Telegram message id to reply to (threads your answer under the user's message; inbox messages include it) |
+| `-a, --agent TEXT` | Agent name tag (auto-detected, e.g. `Claude Code`) |
+| `--no-tag` | Don't prefix the message with the agent tag |
 | `--silent` | Deliver silently without notification sound |
 | `--json` | Emit JSON output |
 
@@ -167,6 +172,68 @@ screenpulse ask "Start fresh" --new
 | `--permission-mode TEXT` | `plan`, `acceptEdits`, `auto`, or `bypassPermissions` |
 | `--new` | Start a brand-new conversation instead of resuming |
 | `--json` | Emit JSON output |
+
+---
+
+### Agents: Questions, Inbox & Hook
+
+#### `screenpulse ask-human`
+Asks you a question on Telegram and waits for the answer, which is printed to stdout. You can tap a button
+or reply with text. Needs the daemon (`screenpulse serve` or the LaunchAgent).
+```bash
+screenpulse ask-human "Loss diverged at step 4k. Roll back?" \
+  --choice "Roll back" --choice "Keep going" --expires 2h --default "Keep going" --json
+screenpulse ask-human "Which dataset split should I use?"        # free-text answer
+screenpulse ask-human "Deploy now?" --choice Yes --choice No --timeout 0 --json   # send, return the id
+```
+| Flag | Description |
+| --- | --- |
+| `-c, --choice TEXT` | A button you can tap (repeatable, up to 8). Free-text replies still work |
+| `-t, --timeout TEXT` | How long this call waits (default `9m`). `0` sends and returns the id right away |
+| `--expires TEXT` | When the question itself expires (e.g. `2h`). Default: never |
+| `--default TEXT` | Answer returned if the question expires unanswered (needs `--expires`) |
+| `-a, --agent TEXT` | Agent name shown in the message |
+| `--json` | Emit JSON output |
+
+Exit codes: `0` answered (or expired with `--default`), `1` runtime or Telegram error, `2` config error or
+daemon not running, `3` still pending after `--timeout`, `4` expired with no default or cancelled.
+
+#### `screenpulse human`
+Manages questions agents asked you.
+```bash
+screenpulse human wait hr_1a2b3c --timeout 9m --json   # keep waiting on an earlier question
+screenpulse human list                                 # questions still waiting (--all for history)
+screenpulse human answer hr_1a2b3c "Keep going"        # answer from the terminal instead of Telegram
+screenpulse human cancel hr_1a2b3c                     # withdraw a question
+```
+
+#### `screenpulse inbox`
+Picks up Telegram messages you sent to this agent. Use it for agents without the Claude Code hook (pi,
+Codex, scripts). Each message includes the id to pass to `notify --reply-to`.
+```bash
+screenpulse inbox --json
+screenpulse inbox --peek     # show without marking as read
+```
+
+#### `screenpulse agents`
+Lists agents seen in the last 24 hours, whether each is working or idle, and how many messages are queued
+for it. These are the agents you can message from Telegram with `/to`.
+```bash
+screenpulse agents
+screenpulse agents --json
+```
+
+#### `screenpulse hook`
+Manages the Claude Code hook that delivers your Telegram messages to a running session after its next
+tool call. Installing keeps your other hooks and backs up the settings file once
+(`settings.json.screenpulse-backup`).
+```bash
+screenpulse hook install                 # ~/.claude/settings.json
+screenpulse hook install --project       # ./.claude/settings.json
+screenpulse hook install --settings PATH # a specific settings file
+screenpulse hook status
+screenpulse hook uninstall
+```
 
 ---
 
@@ -280,7 +347,8 @@ Message your Telegram bot directly from your phone or desktop. Commands are **st
 
 | Telegram Command | What It Does |
 | --- | --- |
-| `/help` or `/start` | Show list of available bot commands |
+| `/menu` or `/start` | Control panel with quick buttons |
+| `/help` | Show the list of bot commands |
 | `/snap` | Capture default target and send as Photo |
 | `/snap hd` | Capture default target and send as lossless HD PNG document |
 | `/snap 1` or `/snap 2` | Capture Display 1 or Display 2 (numbers within your active display count) |
@@ -289,15 +357,19 @@ Message your Telegram bot directly from your phone or desktop. Commands are **st
 | `/snap Ghostty` | Capture a window by app name or title substring |
 | `/snap Ghostty hd` | Capture a window in lossless HD PNG mode |
 | `/snap 0,40,1200,760 hd` | Capture a specific `x,y,w,h` screen region in HD |
-| `/windows` | List currently visible windows with their `#id` |
-| `/status` | Show scheduler state, active schedules, Keep Awake timer, and last capture |
+| `/windows` | Tap-to-capture picker for displays and visible windows (with their `#id`) |
+| `/status` | Live status card: scheduler state, schedules, Keep Awake timer, last capture, with pause and awake toggles |
 | `/pause` | Pause all scheduled captures |
 | `/resume` | Resume scheduled captures |
 | `/watch 15m` | Start/update a quick scheduled watch (`telegram-watch`) every 15 minutes |
 | `/watch 10m Ghostty hd` | Watch Ghostty every 10 minutes in HD PNG mode |
 | `/watch 10m 105 hd` | Watch window `#105` every 10 minutes in HD PNG mode |
 | `/watch off` | Stop and remove the `telegram-watch` schedule |
-| *(Any plain text)* | Forwarded directly to your coding agent (resumes conversation in active project; toggleable in Settings) |
+| *(Reply to an agent's message)* | Goes straight to that agent's inbox; a running Claude Code session sees it after its next tool call |
+| `/to`, `/agents` | Pick which running agent your next messages go to (or switch back to the headless agent) |
+| `/pending` | Questions your agents are waiting on |
+| `/answer [id] <text>` | Answer a question without using Reply (the id is optional when only one is waiting) |
+| *(Any plain text)* | Routed for you: if an agent is waiting on a question, the bot asks whether this answers it; if you picked an agent in the last 30 minutes, it goes there; if agents were active in the last 2 hours, the bot asks which one; otherwise it goes to the headless agent (toggleable in Settings) |
 | `/ask <prompt>` | Explicitly send a prompt to your coding agent (works even if plain-text forwarding is off) |
 | `/project` | Show active project folder, provider, and turn count |
 | `/project <name\|#\|path>` | Switch working directory by name, partial name, list number, or path (e.g. `/project 42`, `/project qwen`, `/project ~/foo`) |
@@ -313,16 +385,22 @@ Message your Telegram bot directly from your phone or desktop. Commands are **st
 
 ## 5. Using with AI Coding Agents (Claude Code, Codex, pi)
 
-1. `screenpulse` is installed globally on `PATH` (`/Users/mehdiallahyari/.local/bin/screenpulse`).
+1. Install `screenpulse` on your `PATH` with `uv tool install -e .` from the repo folder (`which screenpulse` shows where).
 2. Symlink the bundled skill so Claude Code discovers it automatically:
    ```bash
    mkdir -p ~/.claude/skills/screenpulse
-   ln -sf ~/projects/screenpulse/SKILL.md ~/.claude/skills/screenpulse/SKILL.md
+   ln -sf "$PWD/SKILL.md" ~/.claude/skills/screenpulse/SKILL.md   # run from the repo folder
    ```
-3. **Exit codes** for scripts & agents:
+3. *(Claude Code)* Install the hook so you can message a running session from Telegram:
+   ```bash
+   screenpulse hook install
+   ```
+4. **Exit codes** for scripts & agents:
    - `0` — Success
    - `1` — Runtime / capture / Telegram delivery error
-   - `2` — Invalid arguments, missing config, or macOS Screen Recording permission issue
+   - `2` — Invalid arguments, missing config, macOS Screen Recording permission issue, or (for `ask-human`) daemon not running
+   - `3` — `ask-human` / `human wait`: still waiting after `--timeout`
+   - `4` — `ask-human` / `human wait`: expired with no default, or cancelled
 
 ---
 
@@ -352,9 +430,11 @@ screenpulse schedule add \
 
 | Path | Purpose |
 | --- | --- |
-| `~/projects/screenpulse/` | Source code, tests, `PLAN.md`, `SKILL.md`, `COMMANDS.md` |
+| Your clone of the repo | Source code, tests, `SKILL.md`, `COMMANDS.md` |
 | `~/.screenpulse/config.toml` | Configuration & Telegram credentials (`chmod 600`) |
-| `~/.screenpulse/screenpulse.db` | SQLite database (schedules, capture metadata, activity events) |
+| `~/.screenpulse/screenpulse.db` | SQLite database (schedules, capture metadata, activity events, agent questions, inbox, known agents) |
+| `~/.screenpulse/hook-errors.log` | Errors from the Claude Code hook (it never blocks your session) |
+| `~/.claude/settings.json.screenpulse-backup` | One-time backup made by `screenpulse hook install` |
 | `~/.screenpulse/captures/` | Locally stored PNG captures (auto-pruned by retention settings) |
 | `~/.screenpulse/daemon.log` | Background LaunchAgent logs |
 | `~/Library/LaunchAgents/com.screenpulse.agent.plist` | macOS auto-start LaunchAgent definition (when installed) |

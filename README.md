@@ -25,6 +25,7 @@ You control it from a **local web dashboard**, a **two-way Telegram bot**, and a
 - [Security and privacy](#security-and-privacy)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
+- [License](#license)
 
 ## Features
 
@@ -341,3 +342,13 @@ uv run pytest
 
 Design notes: [`docs/ask-human.md`](docs/ask-human.md), [`docs/inbox.md`](docs/inbox.md),
 [`DESIGN.md`](DESIGN.md) (dashboard visual system).
+
+The full command reference, with every flag, is in [`COMMANDS.md`](COMMANDS.md).
+
+## License
+
+ScreenPulse is licensed under the [Apache License 2.0](LICENSE). You can use, modify and redistribute it,
+including commercially. If you redistribute it or a work based on it, you must keep the copyright notice
+and include the [`NOTICE`](NOTICE) file, which credits the original project.
+
+Copyright 2026 Mehdi Allahyari.
