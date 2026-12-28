@@ -213,6 +213,7 @@ class TelegramClient:
         silent: bool = False,
         parse_mode: str | None = None,
         reply_markup: dict[str, Any] | None = None,
+        reply_to_message_id: int | None = None,
     ) -> dict[str, Any]:
         cid = self._resolve_chat_id(chat_id)
         data: dict[str, Any] = {
@@ -224,6 +225,10 @@ class TelegramClient:
             data["parse_mode"] = parse_mode
         if reply_markup:
             data["reply_markup"] = json.dumps(reply_markup)
+        if reply_to_message_id is not None:
+            data["reply_parameters"] = json.dumps(
+                {"message_id": int(reply_to_message_id), "allow_sending_without_reply": True}
+            )
         return await self._request("sendMessage", data=data)
 
     async def edit_message_text(

@@ -99,6 +99,23 @@ Repeat until the status is `answered` or `expired`. For unattended runs always s
 question only, not as new general instructions. `screenpulse human cancel <id>` withdraws a
 question you no longer need.
 
+### 7. Messages the user sends you on Telegram (inbox)
+The user can message **you, the running agent**, from their phone: they reply to something you
+sent, or pick you with `/to`. With the Claude Code hook installed (`screenpulse hook install`)
+these arrive automatically in your context as "📬 The user sent you a message…". Otherwise check
+yourself between steps of a long task:
+
+```bash
+screenpulse inbox --json     # returns queued messages and marks them read
+```
+
+When you get one, act on it right away. The user is on their phone and can't see your terminal,
+so reply on Telegram, threaded under their message when an id is given:
+
+```bash
+screenpulse notify --reply-to 1234 "Current loss 1.84 at step 5200, ETA 40 min."
+```
+
 ## Exit Codes
 - `0`: Success
 - `1`: Runtime/capture/Telegram delivery error (check `error` or `capture.error_message` in JSON)
