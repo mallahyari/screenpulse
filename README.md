@@ -19,6 +19,7 @@ You control it from a **local web dashboard**, a **two-way Telegram bot**, and a
 
 - [Features](#features)
 - [How it works](#how-it-works)
+- [Compared with Claude Code Channels](#compared-with-claude-code-channels)
 - [Requirements](#requirements)
 - [Install](#install)
 - [Quick start](#quick-start)
@@ -72,6 +73,26 @@ keeps shared state in SQLite (`~/.screenpulse/screenpulse.db`).
   an idle session with `--resume --fork-session`.
 
 The source of the diagram is [`docs/architecture.html`](docs/architecture.html); open it in a browser.
+
+## Compared with Claude Code Channels
+
+Anthropic's [Channels](https://code.claude.com/docs/en/channels) (a research preview) is the closest
+official tool: a Telegram plugin that pushes your messages into a running Claude Code session. It's
+the simpler choice if you only want to chat with one Claude Code session. ScreenPulse covers more:
+
+| | Claude Code Channels | ScreenPulse |
+|---|---|---|
+| Which sessions you can reach | Only sessions launched with `claude --channels …`, while they run | Every interactive Claude Code session, once `screenpulse hook install` has run |
+| Several agents at once | Not covered in the docs | Pick one with `/to`, by replying to its message, or from the picker |
+| Agent asks you a question | Tool-permission prompts are relayed; you reply `yes <id>` | `ask-human` with answer buttons, an expiry and a default answer |
+| Agents other than Claude Code | No | Any agent or script through the CLI (Codex, pi, shell) |
+| Screenshots | Not covered in the docs | Screen, window or log region, on demand or on a schedule |
+| Web dashboard | No | Yes, on 127.0.0.1 |
+| Requirements | Claude login; Team and Enterprise owners must turn it on | macOS and a Telegram bot token |
+
+Where Channels is ahead: it delivers into a session even when it's idle at its prompt. ScreenPulse
+gives a working session your message after its next tool call, and answers for an idle one from a
+forked copy of it. Comparison as of December 2026.
 
 ## Requirements
 
