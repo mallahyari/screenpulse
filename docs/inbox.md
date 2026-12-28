@@ -1,0 +1,52 @@
+# Agent inbox: message a running agent from Telegram
+
+Status: implemented (v1) · 2026-12-28
+
+## Problem
+
+A Telegram message used to start a *new* headless agent. The agent actually working on the
+problem, in a terminal, never saw it. ScreenPulse can't type into a running terminal session.
+
+## Design
+
+**Storage (SQLite)**
+
+| Table | Purpose |
+|---|---|
+| `live_agents` | Agents seen recently: id (hash of session id, or label@cwd), label, cwd, session id, `has_hook`, last hook event, last seen |
+| `agent_outbound` | Telegram message id → agent id, for every message an agent sent (`notify`, `snap`, `ask-human`, `/to` prompts) |
+| `inbox_messages` | Queued messages for an agent; claimed atomically (`UPDATE … RETURNING`) so each is delivered once |
+
+**Getting messages in (Telegram)**
+
+1. Reply to a pending `ask-human` question → answers it (unchanged).
+2. Reply to any other message an agent sent → queued in that agent's inbox. The bot confirms and
+   says when the agent will see it (working / idle / no hook).
+3. `/to` (or `/agents`) → one button per live agent → a `force_reply` prompt, so typing a reply
+   queues the message.
+
+**Getting messages out (agent)**
+
+- **Claude Code hook** (`<python> -m screenpulse.hook`, installed by `screenpulse hook install`):
+  - every `PostToolUse`, `UserPromptSubmit`, `SessionStart`: registers the session as live; if
+    messages are queued, returns them as `hookSpecificOutput.additionalContext`
+  - `Stop`: if messages are queued, returns `{"decision": "block", "reason": …}` so the agent
+    handles them before ending its turn
+  - skips delivery inside subagents (`agent_id` present), stays at about 90 ms, and never fails
+    (errors go to `~/.screenpulse/hook-errors.log`)
+- **Everyone else** (pi, Codex, scripts): `screenpulse inbox [--json] [--peek]`, prompted by `SKILL.md`.
+
+Agents reply with `screenpulse notify --reply-to <id> "…"`, which threads under the user's message.
+
+**Identity.** The CLI reads `CLAUDE_CODE_SESSION_ID` (or `PI_SESSION_ID`, `CODEX_THREAD_ID`,
+`SCREENPULSE_SESSION_ID`). The hook reads `session_id` from its stdin. Both hash it to the same
+agent id.
+
+## Limits
+
+- An agent **idle at its prompt** runs no hooks, so it sees queued messages the next time it runs
+  (when you type in its terminal, or it resumes). Nothing can wake an idle interactive session from
+  outside.
+- An agent blocked in one long foreground command (e.g. a 2-hour training step) sees messages when
+  that command returns.
+- Agents without the hook depend on the model remembering to run `screenpulse inbox`.

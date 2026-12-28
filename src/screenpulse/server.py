@@ -36,6 +36,7 @@ from screenpulse.db import Database
 from screenpulse.durations import parse_duration_seconds, parse_expiry, validate_cron
 from screenpulse.engine import TELEGRAM_BOT_COMMANDS, EventBus, ScreenPulseEngine
 from screenpulse.human import HumanRequestError
+from screenpulse.inbox import CallerIdentity, compute_agent_id, register_agent_message
 from screenpulse.scheduler import ScheduleRunner
 from screenpulse.telegram import TelegramBotPoller, TelegramClient, TelegramError
 
@@ -215,6 +216,7 @@ class HumanAskRequest(BaseModel):
     choices: list[str] = Field(default_factory=list)
     agent: str | None = None
     cwd: str | None = None
+    session_id: str | None = None
     expires_in_seconds: int | None = Field(default=None, gt=0)
     default_answer: str | None = None
 
@@ -807,6 +809,16 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except TelegramError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if req.agent or req.session_id:
+            label = req.agent or "Agent"
+            ident = CallerIdentity(
+                id=compute_agent_id(label, req.session_id, req.cwd),
+                label=label,
+                session_id=req.session_id,
+                cwd=req.cwd,
+            )
+            # Replies to the question after it's answered still reach this agent's inbox.
+            register_agent_message(database, ident, rec.telegram_message_id)
         return {"ok": True, "request": rec.to_dict()}
 
     @app.get("/api/human/requests")

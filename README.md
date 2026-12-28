@@ -9,6 +9,7 @@ Monitor heavy cloud tasks, ML training runs, and live terminal logs from your Ma
 - **Local Web Dashboard (`http://127.0.0.1:7842`)**: live controls, interactive Retina-aware drag-to-crop region picker, schedule CRUD, screenshot gallery with lightbox & resend, keep-awake toggle, and Telegram setup wizard.
 - **Two-way Telegram Bot** (long-polling, strictly allowlisted to your `chat_id`): `/snap`, `/snap hd`, `/snap Ghostty`, `/windows`, `/status`, `/pause`, `/resume`, `/watch 15m`.
 - **Ask-human round trip**: an agent asks you a question (`screenpulse ask-human "Roll back?" --choice Yes --choice No`), you tap a button or reply on Telegram, and your answer comes back to *that same agent* on stdout.
+- **Message a running agent**: reply on Telegram to anything an agent sent you (or use `/to`) and the message reaches *that* agent mid-task through a Claude Code hook (`screenpulse hook install`). Other agents pick messages up with `screenpulse inbox`.
 - **Agent-first CLI**: `--json` output and predictable exit codes, plus a ready-to-use `SKILL.md` for Claude Code / Codex / pi.
 
 ## Install (macOS)
@@ -77,6 +78,20 @@ screenpulse human list               # questions still waiting
 # Keep Mac display awake for 4 hours while monitoring
 screenpulse awake on --for 4h --json
 ```
+
+## Messaging Running Agents (inbox + Claude Code hook)
+
+```bash
+screenpulse hook install      # adds a hook to ~/.claude/settings.json (keeps your other hooks)
+screenpulse hook status
+screenpulse agents            # agents seen in the last 24h and their queued messages
+```
+
+On Telegram, **reply** to any message an agent sent you, or send `/to` and pick an agent. The
+message is stored in the agent's inbox (SQLite). The hook hands it to the agent after its next
+tool call. If the agent was about to finish, the hook keeps it going so it can respond. Agents
+reply with `screenpulse notify --reply-to <id> "..."`. An agent that is idle at its prompt sees
+the message the next time it runs.
 
 ## Installing the Agent Skill (Claude Code / pi / Codex)
 

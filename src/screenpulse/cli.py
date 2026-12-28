@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -34,6 +35,18 @@ from screenpulse.durations import (
     validate_cron,
 )
 from screenpulse.engine import ScreenPulseEngine
+from screenpulse.inbox import (
+    agent_display,
+    agent_state,
+    default_claude_settings_path,
+    format_inbox_context,
+    hook_status,
+    install_hook,
+    register_agent_message,
+    register_caller,
+    resolve_caller,
+    uninstall_hook,
+)
 from screenpulse.server import create_app
 from screenpulse.service import (
     install_service,
@@ -52,6 +65,10 @@ app = typer.Typer(
 schedule_app = typer.Typer(help="Create and manage scheduled screen captures.", no_args_is_help=True)
 awake_app = typer.Typer(help="Keep Mac display awake during long cloud runs.", no_args_is_help=True)
 service_app = typer.Typer(help="Manage macOS LaunchAgent background daemon.", no_args_is_help=True)
+hook_app = typer.Typer(
+    help="Claude Code hook that delivers your Telegram messages to running agents.",
+    no_args_is_help=True,
+)
 human_app = typer.Typer(
     help="Questions agents asked you on Telegram (see 'ask-human').", no_args_is_help=True
 )
@@ -60,6 +77,7 @@ app.add_typer(schedule_app, name="schedule")
 app.add_typer(awake_app, name="awake")
 app.add_typer(service_app, name="service")
 app.add_typer(human_app, name="human")
+app.add_typer(hook_app, name="hook")
 
 
 def _print_json(data: Any) -> None:
@@ -324,6 +342,9 @@ def snap(
         )
     )
     ok = rec.delivery_status in ("sent", "local_only")
+    ident = resolve_caller(agent)
+    if ident and rec.telegram_message_id:
+        register_agent_message(engine.db, ident, rec.telegram_message_id)
     payload = {"ok": ok, "agent": caller_agent, "capture": rec.to_dict()}
     if json_out:
         _print_json(payload)
@@ -355,14 +376,18 @@ def notify(
     agent: str | None = typer.Option(None, "--agent", "-a", help="Agent name tag (auto-detected if omitted, e.g. 'Claude Code', 'Pi')."),
     no_tag: bool = typer.Option(False, "--no-tag", help="Do not prepend caller agent tag to the message."),
     silent: bool = typer.Option(False, "--silent", help="Send without sound notification."),
+    reply_to: int | None = typer.Option(
+        None, "--reply-to", help="Telegram message id to reply to (threads your answer under the user's message)."
+    ),
     json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
 ) -> None:
     """Send a text-only update or alert to Telegram (ideal for coding agents & scripts)."""
     caller_agent = None if no_tag else detect_caller_agent(agent)
-    engine = ScreenPulseEngine(Database())
+    db = Database()
+    engine = ScreenPulseEngine(db)
     try:
         res = asyncio.run(
-            engine.send_notification(message, silent=silent, agent=caller_agent)
+            engine.send_notification(message, silent=silent, agent=caller_agent, reply_to=reply_to)
         )
     except TelegramError as exc:
         if json_out:
@@ -370,6 +395,11 @@ def notify(
         else:
             typer.echo(f"❌ {exc}", err=True)
         raise typer.Exit(code=1)
+
+    ident = resolve_caller(agent)
+    if ident:
+        # Replies to this message on Telegram will land in this agent's inbox.
+        register_agent_message(db, ident, res.get("telegram_message_id"))
 
     if json_out:
         _print_json(res)
@@ -551,6 +581,7 @@ def ask_human(
             "choices": choice,
             "agent": detect_caller_agent(agent),
             "cwd": os.getcwd(),
+            "session_id": (ident.session_id if (ident := resolve_caller(agent)) else None),
             "expires_in_seconds": expires_s,
             "default_answer": default,
         },
@@ -614,6 +645,135 @@ def human_cancel(
         _print_json(data)
     else:
         typer.echo(f"🚫 Cancelled {request_id}.")
+
+
+# ---------- Agent inbox & Claude Code hook ----------
+
+
+@app.command()
+def inbox(
+    agent: str | None = typer.Option(None, "--agent", "-a", help="Your agent name (auto-detected)."),
+    peek: bool = typer.Option(False, "--peek", help="Show queued messages without marking them delivered."),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Pick up messages the user sent you on Telegram (for agents without the Claude Code hook)."""
+    ident = resolve_caller(agent)
+    if ident is None:
+        msg = "Can't tell which agent you are. Pass --agent, or set SCREENPULSE_SESSION_ID."
+        if json_out:
+            _print_json({"ok": False, "error": msg})
+        else:
+            typer.echo(f"❌ {msg}", err=True)
+        raise typer.Exit(code=2)
+    db = Database()
+    register_caller(db, ident, event="inbox_check")
+    messages = (
+        list(reversed(db.list_inbox(agent_id=ident.id, status="queued")))
+        if peek
+        else db.claim_inbox(ident.id, via="inbox_cli")
+    )
+    if json_out:
+        _print_json(
+            {
+                "ok": True,
+                "agent_id": ident.id,
+                "messages": [m.to_dict() for m in messages],
+                "instructions": format_inbox_context(messages) if messages else None,
+            }
+        )
+    elif messages:
+        typer.echo(format_inbox_context(messages))
+    else:
+        typer.echo("No new messages.")
+
+
+@app.command("agents")
+def agents_cmd(json_out: bool = typer.Option(False, "--json", help="Emit JSON output.")) -> None:
+    """List agents seen in the last 24h (the ones you can message from Telegram with /to)."""
+    db = Database()
+    rows = db.list_live_agents()
+    if json_out:
+        _print_json(
+            {
+                "agents": [
+                    {
+                        **a.to_dict(),
+                        "state": agent_state(a),
+                        "queued": len(db.list_inbox(agent_id=a.id, status="queued")),
+                    }
+                    for a in rows
+                ]
+            }
+        )
+        return
+    if not rows:
+        typer.echo("No agents seen in the last 24h.")
+    for a in rows:
+        queued = len(db.list_inbox(agent_id=a.id, status="queued"))
+        typer.echo(f"{a.id}  {agent_state(a):<8} {agent_display(a):<40} queued={queued}  last={a.last_seen_at[11:19]}")
+
+
+def _settings_path(settings: str | None, project: bool) -> Path:
+    if settings:
+        return Path(settings).expanduser()
+    if project:
+        return Path.cwd() / ".claude" / "settings.json"
+    return default_claude_settings_path()
+
+
+@hook_app.command("install")
+def hook_install_cmd(
+    settings: str | None = typer.Option(None, "--settings", help="Path to a Claude Code settings.json."),
+    project: bool = typer.Option(False, "--project", help="Install into ./.claude/settings.json instead of ~/.claude/settings.json."),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Add the ScreenPulse hook to Claude Code (keeps your other hooks; backs up the file once)."""
+    path = _settings_path(settings, project)
+    try:
+        res = install_hook(path)
+    except (ValueError, json.JSONDecodeError) as exc:
+        if json_out:
+            _print_json({"ok": False, "error": str(exc)})
+        else:
+            typer.echo(f"❌ Could not update {path}: {exc}", err=True)
+        raise typer.Exit(code=2)
+    if json_out:
+        _print_json({"ok": True, **res})
+    else:
+        typer.echo(f"✅ Hook installed in {res['path']} for {', '.join(res['events'])}.")
+        typer.echo("   New Claude Code sessions pick it up; restart running ones (or open /hooks) to load it.")
+
+
+@hook_app.command("uninstall")
+def hook_uninstall_cmd(
+    settings: str | None = typer.Option(None, "--settings", help="Path to a Claude Code settings.json."),
+    project: bool = typer.Option(False, "--project", help="Use ./.claude/settings.json."),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Remove the ScreenPulse hook from Claude Code settings (other hooks are left alone)."""
+    res = uninstall_hook(_settings_path(settings, project))
+    if json_out:
+        _print_json({"ok": True, **res})
+    else:
+        typer.echo(f"✅ Removed {res['removed']} ScreenPulse hook handler(s) from {res['path']}.")
+
+
+@hook_app.command("status")
+def hook_status_cmd(
+    settings: str | None = typer.Option(None, "--settings", help="Path to a Claude Code settings.json."),
+    project: bool = typer.Option(False, "--project", help="Use ./.claude/settings.json."),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Show whether the ScreenPulse hook is installed."""
+    res = hook_status(_settings_path(settings, project))
+    if json_out:
+        _print_json(res)
+    elif res.get("complete"):
+        typer.echo(f"✅ Installed in {res['path']}.")
+    elif res["installed_events"]:
+        typer.echo(f"⚠️ Partially installed ({', '.join(res['installed_events'])}). Run 'screenpulse hook install'.")
+    else:
+        typer.echo(f"Not installed in {res['path']}. Run 'screenpulse hook install'.")
 
 
 # ---------- Schedule Subcommands ----------

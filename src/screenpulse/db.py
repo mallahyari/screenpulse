@@ -268,6 +268,39 @@ CREATE TABLE IF NOT EXISTS human_requests (
 
 CREATE INDEX IF NOT EXISTS idx_human_requests_status ON human_requests(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_human_requests_msg ON human_requests(telegram_message_id);
+
+CREATE TABLE IF NOT EXISTS live_agents (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    cwd TEXT,
+    session_id TEXT,
+    has_hook INTEGER NOT NULL DEFAULT 0,
+    last_event TEXT,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_live_agents_seen ON live_agents(last_seen_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_outbound (
+    telegram_message_id INTEGER PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS inbox_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    source TEXT NOT NULL,
+    telegram_message_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'queued',
+    created_at TEXT NOT NULL,
+    delivered_at TEXT,
+    delivered_via TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_inbox_agent_status ON inbox_messages(agent_id, status, id);
 """
 
 
@@ -297,6 +330,37 @@ class HumanRequestRecord:
 
 
 HUMAN_REQUEST_STATUSES = ("pending", "answered", "expired", "cancelled")
+
+
+@dataclass
+class LiveAgentRecord:
+    id: str  # stable short hash of the session id (or label@cwd when there is none)
+    label: str  # 'Claude Code', 'Pi', ...
+    cwd: str | None
+    session_id: str | None
+    has_hook: bool  # True once the ScreenPulse hook has reported for this agent
+    last_event: str | None  # last hook event ('PostToolUse', 'Stop', ...) or CLI action
+    first_seen_at: str
+    last_seen_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class InboxMessageRecord:
+    id: int
+    agent_id: str
+    text: str
+    source: str  # 'telegram_reply' | 'telegram_to' | 'cli'
+    telegram_message_id: int | None
+    status: str  # 'queued' | 'delivered'
+    created_at: str
+    delivered_at: str | None
+    delivered_via: str | None  # hook event name, or 'inbox_cli'
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 class Database:
@@ -1022,3 +1086,132 @@ class Database:
                 (now_iso,),
             ).fetchall()
         return [self._row_to_human_request(r) for r in rows]
+
+    # ---------- Live agents, outbound map, inbox ----------
+
+    @staticmethod
+    def _row_to_live_agent(row: sqlite3.Row) -> LiveAgentRecord:
+        return LiveAgentRecord(
+            id=row["id"],
+            label=row["label"],
+            cwd=row["cwd"],
+            session_id=row["session_id"],
+            has_hook=bool(row["has_hook"]),
+            last_event=row["last_event"],
+            first_seen_at=row["first_seen_at"],
+            last_seen_at=row["last_seen_at"],
+        )
+
+    @staticmethod
+    def _row_to_inbox(row: sqlite3.Row) -> InboxMessageRecord:
+        return InboxMessageRecord(
+            id=row["id"],
+            agent_id=row["agent_id"],
+            text=row["text"],
+            source=row["source"],
+            telegram_message_id=row["telegram_message_id"],
+            status=row["status"],
+            created_at=row["created_at"],
+            delivered_at=row["delivered_at"],
+            delivered_via=row["delivered_via"],
+        )
+
+    def touch_live_agent(
+        self,
+        *,
+        agent_id: str,
+        label: str,
+        cwd: str | None,
+        session_id: str | None,
+        event: str | None = None,
+        from_hook: bool = False,
+    ) -> None:
+        now = utcnow_iso()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO live_agents (id, label, cwd, session_id, has_hook, last_event, first_seen_at, last_seen_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    label = excluded.label,
+                    cwd = COALESCE(excluded.cwd, live_agents.cwd),
+                    session_id = COALESCE(excluded.session_id, live_agents.session_id),
+                    has_hook = MAX(live_agents.has_hook, excluded.has_hook),
+                    last_event = COALESCE(excluded.last_event, live_agents.last_event),
+                    last_seen_at = excluded.last_seen_at
+                """,
+                (agent_id, label, cwd, session_id, 1 if from_hook else 0, event, now, now),
+            )
+
+    def get_live_agent(self, agent_id: str) -> LiveAgentRecord | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM live_agents WHERE id = ?", (agent_id,)).fetchone()
+        return self._row_to_live_agent(row) if row else None
+
+    def list_live_agents(self, *, since: datetime | None = None, limit: int = 20) -> list[LiveAgentRecord]:
+        since_iso = (since or (utcnow() - timedelta(hours=24))).isoformat()
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM live_agents WHERE last_seen_at >= ? ORDER BY last_seen_at DESC LIMIT ?",
+                (since_iso, limit),
+            ).fetchall()
+        return [self._row_to_live_agent(r) for r in rows]
+
+    def record_outbound(self, telegram_message_id: int, agent_id: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO agent_outbound (telegram_message_id, agent_id, created_at) VALUES (?, ?, ?)",
+                (int(telegram_message_id), agent_id, utcnow_iso()),
+            )
+
+    def get_outbound_agent_id(self, telegram_message_id: int) -> str | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT agent_id FROM agent_outbound WHERE telegram_message_id = ?",
+                (int(telegram_message_id),),
+            ).fetchone()
+        return row["agent_id"] if row else None
+
+    def enqueue_inbox(
+        self, *, agent_id: str, text: str, source: str, telegram_message_id: int | None = None
+    ) -> InboxMessageRecord:
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO inbox_messages (agent_id, text, source, telegram_message_id, status, created_at)
+                VALUES (?, ?, ?, ?, 'queued', ?)
+                """,
+                (agent_id, text, source, telegram_message_id, utcnow_iso()),
+            )
+            row = conn.execute("SELECT * FROM inbox_messages WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return self._row_to_inbox(row)
+
+    def claim_inbox(self, agent_id: str, *, via: str) -> list[InboxMessageRecord]:
+        """Atomically mark this agent's queued messages delivered and return them (oldest first)."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                UPDATE inbox_messages SET status = 'delivered', delivered_at = ?, delivered_via = ?
+                WHERE agent_id = ? AND status = 'queued'
+                RETURNING *
+                """,
+                (utcnow_iso(), via, agent_id),
+            ).fetchall()
+        return sorted((self._row_to_inbox(r) for r in rows), key=lambda m: m.id)
+
+    def list_inbox(
+        self, *, agent_id: str | None = None, status: str | None = None, limit: int = 50
+    ) -> list[InboxMessageRecord]:
+        clauses, params = [], []
+        if agent_id:
+            clauses.append("agent_id = ?")
+            params.append(agent_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM inbox_messages {where} ORDER BY id DESC LIMIT ?", (*params, limit)
+            ).fetchall()
+        return [self._row_to_inbox(r) for r in rows]

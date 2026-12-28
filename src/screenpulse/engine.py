@@ -35,6 +35,7 @@ from screenpulse.config import AppConfig, get_captures_dir, load_config, save_co
 from screenpulse.db import CaptureRecord, Database, ScheduleRecord, utcnow_iso
 from screenpulse.durations import format_duration, parse_duration_seconds
 from screenpulse.human import HumanRequestError, HumanRequestService, parse_callback_data
+from screenpulse.inbox import agent_display, agent_state, delivery_note
 from screenpulse.telegram import (
     BotReply,
     TelegramClient,
@@ -56,6 +57,7 @@ TELEGRAM_BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "watch", "description": "Quick interval watch (e.g. /watch 15m)"},
     {"command": "pause", "description": "Pause all scheduled captures"},
     {"command": "resume", "description": "Resume scheduled captures"},
+    {"command": "to", "description": "Message a running agent (it sees it mid-task)"},
     {"command": "pending", "description": "Questions your agents are waiting on"},
     {"command": "answer", "description": "Answer the waiting question (/answer <text>)"},
     {"command": "help", "description": "Command reference"},
@@ -456,14 +458,19 @@ class ScreenPulseEngine:
         return {"ok": True, "capture_id": capture_id, "telegram_message_id": res.get("message_id")}
 
     async def send_notification(
-        self, text: str, *, silent: bool = False, agent: str | None = None
+        self,
+        text: str,
+        *,
+        silent: bool = False,
+        agent: str | None = None,
+        reply_to: int | None = None,
     ) -> dict[str, Any]:
         cfg = self.get_config()
         if not cfg.telegram.is_configured:
             raise TelegramError("Telegram is not configured. Run 'screenpulse init'.")
         final_text = tag_message_with_agent(text, agent)
         client = self.make_telegram_client(cfg)
-        res = await client.send_message(final_text, silent=silent)
+        res = await client.send_message(final_text, silent=silent, reply_to_message_id=reply_to)
         self.db.log_event("info", "notify", f"Sent notification: {final_text[:120]}")
         self.events.publish("notification_sent", {"text": final_text, "agent": agent})
         return {
@@ -879,12 +886,62 @@ class ScreenPulseEngine:
         """Route a Telegram reply to the ask-human question it replies to (None = not one)."""
         req = self.db.get_pending_human_request_by_message(reply_to_message_id)
         if req is None:
-            return None
+            return self._queue_for_agent(reply_to_message_id, text)
         done = await self.human.resolve(req.id, text, via="telegram_reply")
         if done is None:
             return "That question was already answered."
         label = format_agent_label(done.agent) if done.agent else "the agent"
         return f"✅ Sent to {label}."
+
+    def _queue_for_agent(self, reply_to_message_id: int, text: str) -> str | None:
+        """A reply to a message an agent sent goes to that agent's inbox (None = not an agent message)."""
+        agent_id = self.db.get_outbound_agent_id(reply_to_message_id)
+        if agent_id is None:
+            return None
+        agent = self.db.get_live_agent(agent_id)
+        msg = self.db.enqueue_inbox(
+            agent_id=agent_id, text=text, source="telegram_reply", telegram_message_id=None
+        )
+        name = agent_display(agent) if agent else "the agent"
+        self.db.log_event("info", "inbox", f"Queued message #{msg.id} for {name}: {text[:100]}")
+        self.events.publish("inbox_changed", msg.to_dict())
+        note = delivery_note(agent) if agent else ""
+        return f"📬 Sent to {name}. {note}".strip()
+
+    def _build_agents_reply(self) -> BotReply:
+        agents = self.db.list_live_agents()
+        if not agents:
+            return BotReply(
+                text=(
+                    "No running agents seen in the last 24h.\n"
+                    "Agents show up here once they send you something, or on their first tool "
+                    "call if the ScreenPulse hook is installed (`screenpulse hook install`)."
+                )
+            )
+        icon = {"working": "🟢", "idle": "⚪️", "no_hook": "🟡"}
+        rows = [
+            [(f"{icon[agent_state(a)]} {agent_display(a)}"[:60], f"to:{a.id}")] for a in agents[:10]
+        ]
+        return BotReply(
+            text=(
+                "Which agent do you want to message?\n"
+                "🟢 working · ⚪️ idle · 🟡 no hook (sees messages only when it checks)"
+            ),
+            reply_markup=inline_keyboard(rows),
+        )
+
+    async def _start_message_to_agent(self, agent_id: str) -> BotReply:
+        agent = self.db.get_live_agent(agent_id)
+        if agent is None:
+            return BotReply(toast="That agent is no longer known")
+        client = self.make_telegram_client()
+        sent = await client.send_message(
+            f"✍️ Message for {agent_display(agent)}: type it as a reply to this message.",
+            reply_markup={"force_reply": True, "input_field_placeholder": "Message for the agent…"},
+        )
+        if isinstance(sent.get("message_id"), int):
+            self.db.record_outbound(sent["message_id"], agent_id)
+        return BotReply(toast=f"Writing to {agent_display(agent)}"[:200])
 
     def _build_pending_reply(self) -> BotReply:
         pending = self.human.list_pending()
@@ -929,6 +986,9 @@ class ScreenPulseEngine:
         """Handle inline keyboard button taps from the owner's Telegram chat."""
         if data.startswith(("hra:", "hrs:")):
             return await self._route_held_message(data)
+
+        if data.startswith("to:"):
+            return await self._start_message_to_agent(data[3:])
 
         hr = parse_callback_data(data)
         if hr is not None:
@@ -1122,6 +1182,9 @@ class ScreenPulseEngine:
                     "Tap a button, reply to the question, or just type: the bot asks where it goes\n"
                     "/pending — Questions your agents are waiting on\n"
                     "/answer [id] <text> — Answer without replying"
+                    "\n\n📬 Message a Running Agent:\n"
+                    "Reply to anything an agent sent you, or use /to to pick one\n"
+                    "(it sees your message mid-task via the ScreenPulse hook)"
                 ),
                 reply_markup=inline_keyboard([[("🎛 Open Control Panel", "menu")]]),
             )
@@ -1134,6 +1197,9 @@ class ScreenPulseEngine:
 
         if cmd == "/pending":
             return self._build_pending_reply()
+
+        if cmd in ("/to", "/agents"):
+            return self._build_agents_reply()
 
         if cmd == "/answer":
             return await self._answer_command(args)
