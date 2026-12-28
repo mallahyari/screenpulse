@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -247,7 +248,55 @@ CREATE TABLE IF NOT EXISTS agent_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_agent_messages_created ON agent_messages(id DESC);
+
+CREATE TABLE IF NOT EXISTS human_requests (
+    id TEXT PRIMARY KEY,
+    agent TEXT,
+    cwd TEXT,
+    question TEXT NOT NULL,
+    choices_json TEXT,
+    default_answer TEXT,
+    telegram_message_id INTEGER,
+    status TEXT NOT NULL,
+    answer TEXT,
+    choice_index INTEGER,
+    answered_via TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT,
+    answered_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_human_requests_status ON human_requests(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_human_requests_msg ON human_requests(telegram_message_id);
 """
+
+
+@dataclass
+class HumanRequestRecord:
+    id: str
+    agent: str | None
+    cwd: str | None
+    question: str
+    choices: list[str]
+    default_answer: str | None
+    telegram_message_id: int | None
+    status: str  # 'pending' | 'answered' | 'expired' | 'cancelled'
+    answer: str | None
+    choice_index: int | None
+    answered_via: str | None  # 'telegram_button' | 'telegram_reply' | 'telegram_command' | 'api' | 'default'
+    created_at: str
+    expires_at: str | None
+    answered_at: str | None
+
+    @property
+    def is_pending(self) -> bool:
+        return self.status == "pending"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+HUMAN_REQUEST_STATUSES = ("pending", "answered", "expired", "cancelled")
 
 
 class Database:
@@ -838,3 +887,138 @@ class Database:
             ).fetchall()
         # Return chronological order for chat rendering
         return [self._row_to_agent_message(r) for r in reversed(rows)]
+
+
+    # ---------- Human Requests (ask-human) ----------
+
+    @staticmethod
+    def _row_to_human_request(row: sqlite3.Row) -> HumanRequestRecord:
+        try:
+            choices = json.loads(row["choices_json"]) if row["choices_json"] else []
+        except (TypeError, ValueError):
+            choices = []
+        return HumanRequestRecord(
+            id=row["id"],
+            agent=row["agent"],
+            cwd=row["cwd"],
+            question=row["question"],
+            choices=[str(c) for c in choices],
+            default_answer=row["default_answer"],
+            telegram_message_id=row["telegram_message_id"],
+            status=row["status"],
+            answer=row["answer"],
+            choice_index=row["choice_index"],
+            answered_via=row["answered_via"],
+            created_at=row["created_at"],
+            expires_at=row["expires_at"],
+            answered_at=row["answered_at"],
+        )
+
+    def create_human_request(
+        self,
+        *,
+        question: str,
+        choices: list[str] | None = None,
+        agent: str | None = None,
+        cwd: str | None = None,
+        default_answer: str | None = None,
+        expires_at: str | None = None,
+    ) -> HumanRequestRecord:
+        req_id = f"hr_{uuid.uuid4().hex[:8]}"
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO human_requests (
+                    id, agent, cwd, question, choices_json, default_answer,
+                    status, created_at, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                """,
+                (
+                    req_id,
+                    agent,
+                    cwd,
+                    question,
+                    json.dumps(list(choices or [])),
+                    default_answer,
+                    utcnow_iso(),
+                    expires_at,
+                ),
+            )
+        rec = self.get_human_request(req_id)
+        assert rec is not None
+        return rec
+
+    def get_human_request(self, req_id: str) -> HumanRequestRecord | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM human_requests WHERE id = ?", (req_id,)).fetchone()
+        return self._row_to_human_request(row) if row else None
+
+    def get_pending_human_request_by_message(self, message_id: int) -> HumanRequestRecord | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM human_requests WHERE telegram_message_id = ? AND status = 'pending'",
+                (int(message_id),),
+            ).fetchone()
+        return self._row_to_human_request(row) if row else None
+
+    def list_human_requests(
+        self, *, status: str | None = None, limit: int = 50
+    ) -> list[HumanRequestRecord]:
+        with self.connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM human_requests WHERE status = ? ORDER BY created_at DESC LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM human_requests ORDER BY created_at DESC LIMIT ?", (limit,)
+                ).fetchall()
+        return [self._row_to_human_request(r) for r in rows]
+
+    def set_human_request_message_id(self, req_id: str, message_id: int | None) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE human_requests SET telegram_message_id = ? WHERE id = ?",
+                (message_id, req_id),
+            )
+
+    def finish_human_request(
+        self,
+        req_id: str,
+        *,
+        status: str,
+        answer: str | None = None,
+        choice_index: int | None = None,
+        answered_via: str | None = None,
+    ) -> HumanRequestRecord | None:
+        """Move a pending request to a final status. Returns None if it was no longer pending.
+
+        The status check happens inside the UPDATE, so two answers racing (button tap and
+        reply at the same moment) can never both win.
+        """
+        if status not in HUMAN_REQUEST_STATUSES or status == "pending":
+            raise ValueError(f"Invalid final status {status!r}")
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE human_requests
+                SET status = ?, answer = ?, choice_index = ?, answered_via = ?, answered_at = ?
+                WHERE id = ? AND status = 'pending'
+                """,
+                (status, answer, choice_index, answered_via, utcnow_iso(), req_id),
+            )
+            changed = cur.rowcount > 0
+        return self.get_human_request(req_id) if changed else None
+
+    def list_expired_human_requests(self, now: datetime | None = None) -> list[HumanRequestRecord]:
+        now_iso = (now or utcnow()).isoformat()
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM human_requests
+                WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?
+                """,
+                (now_iso,),
+            ).fetchall()
+        return [self._row_to_human_request(r) for r in rows]

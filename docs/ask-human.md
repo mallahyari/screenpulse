@@ -1,6 +1,6 @@
 # Design sketch: `ask-human` (agent → you → agent round trip)
 
-Status: draft · 2026-12-28
+Status: implemented (v1) · 2026-12-28. Dashboard card and `--snap` are still to do.
 
 ## Problem
 
@@ -54,7 +54,7 @@ similar limits. A single `--timeout 30m` call would get killed. So the waiting i
 # Blocks up to 9m. If you haven't answered yet: exit code 3, status "pending", same id.
 screenpulse ask-human "..." --timeout 9m --json
 # The agent resumes waiting on the same question, so nothing is re-sent to Telegram:
-screenpulse ask-human wait hr_7f3a --timeout 9m --json
+screenpulse human wait hr_7f3a --timeout 9m --json
 ```
 
 `SKILL.md` tells agents to loop on `wait` until they get `answered`/`expired`, and to set
@@ -120,8 +120,8 @@ could resolve a question by accident, or the reverse. Replying (or `/answer`) is
 
 | Surface   | Addition |
 |-----------|----------|
-| CLI       | `ask-human "<q>" [--choice ...] [--timeout] [--expires] [--default] [--snap ...] [--agent] [--json]`, `ask-human wait <id>`, `ask-human list`, `ask-human cancel <id>` |
-| HTTP      | `POST /api/human/requests`, `GET /api/human/requests?status=pending`, `GET /api/human/requests/{id}/wait`, `POST /api/human/requests/{id}/answer`, `POST /api/human/requests/{id}/cancel` |
+| CLI       | `ask-human "<q>" [--choice ...] [--timeout] [--expires] [--default] [--agent] [--json]`, `human wait <id>`, `human list`, `human answer <id> <text>`, `human cancel <id>` |
+| HTTP      | `POST /api/human/requests`, `GET /api/human/requests?status=pending`, `GET /api/human/requests/{id}/wait` (≤120s per call; the CLI loops), `POST /api/human/requests/{id}/answer`, `POST /api/human/requests/{id}/cancel` |
 | Telegram  | Inline buttons, reply-to routing, `/pending`, `/answer` |
 | Dashboard | "Pending questions" card on Overview (SSE event `human_request_changed`), answer box |
 | SKILL.md  | When to ask (irreversible/costly decisions), the wait loop, always set `--expires` + `--default` for unattended runs |
@@ -131,7 +131,7 @@ could resolve a question by accident, or the reverse. Replying (or `/answer`) is
 - `0`: answered, or expired with `--default` (`status` says which)
 - `1`: runtime / Telegram error
 - `2`: config error, or daemon not running
-- `3`: still pending after `--timeout`. Call `ask-human wait <id>` again.
+- `3`: still pending after `--timeout`. Call `human wait <id>` again.
 - `4`: expired with no default, or cancelled
 
 ## Security notes

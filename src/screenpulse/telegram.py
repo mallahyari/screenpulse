@@ -385,6 +385,8 @@ HandlerResult = str | BotReply | None
 CommandHandler = Callable[[str, list[str]], Awaitable[HandlerResult]]
 MessageHandler = Callable[[str], Awaitable[HandlerResult]]
 CallbackHandler = Callable[[str], Awaitable[HandlerResult]]
+# (replied_to_message_id, text) -> reply, or None to fall through to normal handling
+ReplyHandler = Callable[[int, str], Awaitable[HandlerResult]]
 
 
 class TelegramBotPoller:
@@ -397,12 +399,14 @@ class TelegramBotPoller:
         on_command: CommandHandler,
         on_message: MessageHandler | None = None,
         on_callback: CallbackHandler | None = None,
+        on_reply: ReplyHandler | None = None,
         bot_commands: list[dict[str, str]] | None = None,
     ) -> None:
         self._get_credentials = get_credentials
         self._on_command = on_command
         self._on_message = on_message
         self._on_callback = on_callback
+        self._on_reply = on_reply
         self._bot_commands = bot_commands or []
         self._commands_registered_token: str = ""
         self._task: asyncio.Task[None] | None = None
@@ -504,6 +508,17 @@ class TelegramBotPoller:
         text = str(msg.get("text") or "").strip()
         if not text:
             return False
+
+        reply_to = (msg.get("reply_to_message") or {}).get("message_id")
+        if not text.startswith("/") and isinstance(reply_to, int) and self._on_reply is not None:
+            try:
+                reply = await self._on_reply(reply_to, text)
+            except Exception as exc:
+                logger.exception("Error handling Telegram reply")
+                reply = f"Error: {exc}"
+            if reply is not None:
+                await self._deliver_reply(reply, chat_id=chat_id, client=client)
+                return True
 
         if not text.startswith("/"):
             if self._on_message is None:

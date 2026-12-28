@@ -32,6 +32,7 @@ from screenpulse.capture import (
 from screenpulse.config import AppConfig, get_captures_dir, load_config, save_config
 from screenpulse.db import CaptureRecord, Database, ScheduleRecord, utcnow_iso
 from screenpulse.durations import format_duration, parse_duration_seconds
+from screenpulse.human import HumanRequestError, HumanRequestService, parse_callback_data
 from screenpulse.telegram import (
     BotReply,
     TelegramClient,
@@ -53,6 +54,8 @@ TELEGRAM_BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "watch", "description": "Quick interval watch (e.g. /watch 15m)"},
     {"command": "pause", "description": "Pause all scheduled captures"},
     {"command": "resume", "description": "Resume scheduled captures"},
+    {"command": "pending", "description": "Questions your agents are waiting on"},
+    {"command": "answer", "description": "Answer the waiting question (/answer <text>)"},
     {"command": "help", "description": "Command reference"},
 ]
 
@@ -127,6 +130,9 @@ class ScreenPulseEngine:
         self._telegram_factory = telegram_factory
         self._schedule_reload_callback: Any | None = None
         self.agent = AgentBridge(self.db, on_event=self.events.publish)
+        self.human = HumanRequestService(
+            self.db, make_client=self.make_telegram_client, publish=self.events.publish
+        )
 
     def set_schedule_reload_callback(self, cb: Any) -> None:
         self._schedule_reload_callback = cb
@@ -793,8 +799,66 @@ class ScreenPulseEngine:
             )
         return await self._dispatch_telegram_agent(text)
 
+    async def handle_telegram_reply(self, reply_to_message_id: int, text: str) -> BotReply | str | None:
+        """Route a Telegram reply to the ask-human question it replies to (None = not one)."""
+        req = self.db.get_pending_human_request_by_message(reply_to_message_id)
+        if req is None:
+            return None
+        done = await self.human.resolve(req.id, text, via="telegram_reply")
+        if done is None:
+            return "That question was already answered."
+        label = format_agent_label(done.agent) if done.agent else "the agent"
+        return f"✅ Sent to {label}."
+
+    def _build_pending_reply(self) -> BotReply:
+        pending = self.human.list_pending()
+        if not pending:
+            return BotReply(text="No agent is waiting on you right now.")
+        lines = ["Agents waiting on you (reply to the question message, or use /answer):", ""]
+        for req in pending[:10]:
+            label = format_agent_label(req.agent) if req.agent else "Agent"
+            lines.append(f"• {req.id} [{label}] {req.question[:120]}")
+        return BotReply(text="\n".join(lines))
+
+    async def _answer_command(self, args: list[str]) -> BotReply | str:
+        text = " ".join(args).strip()
+        pending = self.human.list_pending()
+        if args and args[0].startswith("hr_"):
+            target_id, text = args[0], " ".join(args[1:]).strip()
+            if not text:
+                return "Usage: /answer <id> <text>"
+        elif len(pending) == 1:
+            target_id = pending[0].id
+        elif not pending:
+            return "No agent is waiting on you right now."
+        else:
+            return BotReply(
+                text=(
+                    f"{len(pending)} questions are waiting. Reply to the one you mean, "
+                    "or use /answer <id> <text>. See /pending."
+                )
+            )
+        if not text:
+            return "Usage: /answer <text>"
+        try:
+            done = await self.human.resolve(target_id, text, via="telegram_command")
+        except HumanRequestError as exc:
+            return str(exc)
+        if done is None:
+            return "That question was already answered."
+        label = format_agent_label(done.agent) if done.agent else "the agent"
+        return f"✅ Sent to {label}."
+
     async def handle_telegram_callback(self, data: str) -> BotReply | str | None:
         """Handle inline keyboard button taps from the owner's Telegram chat."""
+        hr = parse_callback_data(data)
+        if hr is not None:
+            try:
+                done = await self.human.resolve_choice(*hr)
+            except HumanRequestError as exc:
+                return BotReply(toast=str(exc))
+            return BotReply(toast="✅ Answer sent" if done else "Already answered")
+
         if data == "noop":
             return BotReply(toast="")
 
@@ -975,6 +1039,10 @@ class ScreenPulseEngine:
                     "/project <name|#|path> — Switch project directly\n"
                     "/new — Start a fresh conversation\n"
                     "/cancel — Stop a running agent turn"
+                    "\n\n❓ Agent Questions:\n"
+                    "Reply to a question message, or tap a button, to answer it\n"
+                    "/pending — Questions your agents are waiting on\n"
+                    "/answer [id] <text> — Answer without replying"
                 ),
                 reply_markup=inline_keyboard([[("🎛 Open Control Panel", "menu")]]),
             )
@@ -984,6 +1052,12 @@ class ScreenPulseEngine:
             if not prompt:
                 return "Usage: /ask <your message for the coding agent>"
             return await self._dispatch_telegram_agent(prompt)
+
+        if cmd == "/pending":
+            return self._build_pending_reply()
+
+        if cmd == "/answer":
+            return await self._answer_command(args)
 
         if cmd == "/cancel":
             cancelled = await self.agent.cancel()
