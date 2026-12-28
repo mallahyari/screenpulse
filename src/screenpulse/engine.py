@@ -1119,7 +1119,7 @@ class ScreenPulseEngine:
                     "/new — Start a fresh conversation\n"
                     "/cancel — Stop a running agent turn"
                     "\n\n❓ Agent Questions:\n"
-                    "Reply to a question message, or tap a button, to answer it\n"
+                    "Tap a button, reply to the question, or just type: the bot asks where it goes\n"
                     "/pending — Questions your agents are waiting on\n"
                     "/answer [id] <text> — Answer without replying"
                 ),
