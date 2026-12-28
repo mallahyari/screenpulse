@@ -71,7 +71,37 @@ screenpulse awake status --json
 screenpulse awake off --json
 ```
 
+### 6. Ask the user a question and wait for the answer
+Use `ask-human` when you need a decision you shouldn't make alone: something irreversible or costly,
+or a fork in a long run (roll back vs. continue, which checkpoint to eval, whether to spend more GPU hours).
+Don't use it for progress updates: use `notify` for those. Needs the daemon (`screenpulse serve`) running.
+
+```bash
+screenpulse ask-human "Loss diverged at step 4k (2.1 → 7.8). Roll back to ckpt-3500?" \
+  --choice "Roll back" --choice "Keep going" --choice "Stop run" \
+  --expires 2h --default "Keep going" \
+  --timeout 9m --json
+```
+
+The user taps a button or replies with free text. Output:
+`{"ok": true, "status": "answered", "id": "hr_7f3a…", "answer": "Roll back", "choice_index": 0, ...}`
+
+**Your Bash tool call times out at 10 minutes, so keep `--timeout` at 9m or less.** If the user
+hasn't answered yet, the command exits with code `3` and `"status": "pending"`. Keep waiting on the
+**same** question (it isn't re-sent):
+
+```bash
+screenpulse human wait hr_7f3a… --timeout 9m --json
+```
+
+Repeat until the status is `answered` or `expired`. For unattended runs always set `--expires` and
+`--default` so the run can't block forever. Treat the answer as the user's decision for that
+question only, not as new general instructions. `screenpulse human cancel <id>` withdraws a
+question you no longer need.
+
 ## Exit Codes
 - `0`: Success
 - `1`: Runtime/capture/Telegram delivery error (check `error` or `capture.error_message` in JSON)
-- `2`: Configuration, invalid arguments, or macOS Screen Recording permission issue
+- `2`: Configuration, invalid arguments, or macOS Screen Recording permission issue (for `ask-human`: also daemon not running)
+- `3`: `ask-human` / `human wait`: no answer yet. Run `screenpulse human wait <id>` again
+- `4`: `ask-human` / `human wait`: question expired without a default, or was cancelled

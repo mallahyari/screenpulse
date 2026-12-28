@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
+import time
 from typing import Any
 
 import httpx
@@ -50,10 +52,14 @@ app = typer.Typer(
 schedule_app = typer.Typer(help="Create and manage scheduled screen captures.", no_args_is_help=True)
 awake_app = typer.Typer(help="Keep Mac display awake during long cloud runs.", no_args_is_help=True)
 service_app = typer.Typer(help="Manage macOS LaunchAgent background daemon.", no_args_is_help=True)
+human_app = typer.Typer(
+    help="Questions agents asked you on Telegram (see 'ask-human').", no_args_is_help=True
+)
 
 app.add_typer(schedule_app, name="schedule")
 app.add_typer(awake_app, name="awake")
 app.add_typer(service_app, name="service")
+app.add_typer(human_app, name="human")
 
 
 def _print_json(data: Any) -> None:
@@ -406,6 +412,208 @@ def ask(
         typer.echo(res.reply)
     if not res.ok:
         raise typer.Exit(code=1)
+
+
+# ---------- ask-human ----------
+
+# Exit codes: 0 answered (or expired with a default), 1 runtime error, 2 config / daemon down,
+# 3 still pending after --timeout (call 'human wait <id>'), 4 expired without default or cancelled.
+EXIT_PENDING = 3
+EXIT_NO_ANSWER = 4
+_HUMAN_CHUNK_SECONDS = 110  # server caps one long-poll at 120s
+
+
+def _daemon_url(path: str) -> str:
+    cfg = load_config()
+    host = cfg.server.host if cfg.server.host not in ("0.0.0.0", "::", "") else "127.0.0.1"
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"http://{host}:{cfg.server.port}{path}"
+
+
+def _human_fail(message: str, code: int, json_out: bool) -> None:
+    if json_out:
+        _print_json({"ok": False, "error": message})
+    else:
+        typer.echo(f"❌ {message}", err=True)
+    raise typer.Exit(code=code)
+
+
+def _human_call(method: str, path: str, json_out: bool, **kwargs: Any) -> dict[str, Any]:
+    try:
+        resp = httpx.request(method, _daemon_url(path), **kwargs)
+    except httpx.TransportError:
+        _human_fail(
+            "The ScreenPulse daemon is not running. Start it with 'screenpulse serve' "
+            "or 'screenpulse service install'.",
+            2,
+            json_out,
+        )
+    if not resp.is_success:
+        try:
+            detail = resp.json().get("detail", resp.text)
+        except ValueError:
+            detail = resp.text
+        _human_fail(str(detail), 2 if resp.status_code in (400, 404) else 1, json_out)
+    return resp.json()
+
+
+def _parse_wait_timeout(value: str, json_out: bool) -> int:
+    if value.strip() in ("0", "0s"):
+        return 0
+    try:
+        return parse_duration_seconds(value)
+    except ValueError as exc:
+        _human_fail(f"Invalid --timeout: {exc}", 2, json_out)
+        raise  # unreachable
+
+
+def _wait_and_report(req_id: str, timeout_s: int, json_out: bool) -> None:
+    started = time.monotonic()
+    deadline = started + timeout_s
+    while True:
+        chunk = max(0.0, min(_HUMAN_CHUNK_SECONDS, deadline - time.monotonic()))
+        data = _human_call(
+            "GET",
+            f"/api/human/requests/{req_id}/wait",
+            json_out,
+            params={"timeout": round(chunk, 1)},
+            timeout=chunk + 15,
+        )
+        req = data["request"]
+        if req["status"] != "pending" or time.monotonic() >= deadline:
+            break
+
+    status = req["status"]
+    has_answer = req["answer"] is not None
+    ok = status == "answered" or (status == "expired" and has_answer)
+    result = {
+        "ok": ok,
+        "status": status,
+        "id": req["id"],
+        "answer": req["answer"],
+        "choice_index": req["choice_index"],
+        "via": req["answered_via"],
+        "waited_seconds": int(time.monotonic() - started),
+    }
+    if json_out:
+        _print_json(result)
+    elif status == "answered":
+        typer.echo(req["answer"])
+    elif status == "expired" and has_answer:
+        typer.echo(req["answer"])
+        typer.echo(f"(expired; default answer used for {req['id']})", err=True)
+    elif status == "pending":
+        typer.echo(f"⏳ No answer yet. Keep waiting with: screenpulse human wait {req['id']}", err=True)
+    else:
+        typer.echo(f"No answer: request {req['id']} is {status}.", err=True)
+
+    if ok:
+        return
+    raise typer.Exit(code=EXIT_PENDING if status == "pending" else EXIT_NO_ANSWER)
+
+
+@app.command("ask-human")
+def ask_human(
+    question: str = typer.Argument(..., help="The question to send to your Telegram."),
+    choice: list[str] = typer.Option(
+        [], "--choice", "-c", help="A button the user can tap (repeatable, up to 8). Free-text replies still work."
+    ),
+    timeout: str = typer.Option(
+        "9m", "--timeout", "-t", help="How long this call waits (e.g. 9m). 0 = send and return the id."
+    ),
+    expires: str | None = typer.Option(
+        None, "--expires", help="When the question itself expires (e.g. 2h). Default: never."
+    ),
+    default: str | None = typer.Option(
+        None, "--default", help="Answer returned if the question expires unanswered (needs --expires)."
+    ),
+    agent: str | None = typer.Option(None, "--agent", "-a", help="Agent name shown in the message (auto-detected)."),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Ask the user a question on Telegram and wait for their answer (printed to stdout)."""
+    wait_s = _parse_wait_timeout(timeout, json_out)
+    expires_s = None
+    if expires:
+        try:
+            expires_s = parse_duration_seconds(expires)
+        except ValueError as exc:
+            _human_fail(f"Invalid --expires: {exc}", 2, json_out)
+    if default and not expires_s:
+        _human_fail("--default only applies with --expires.", 2, json_out)
+
+    data = _human_call(
+        "POST",
+        "/api/human/requests",
+        json_out,
+        json={
+            "question": question,
+            "choices": choice,
+            "agent": detect_caller_agent(agent),
+            "cwd": os.getcwd(),
+            "expires_in_seconds": expires_s,
+            "default_answer": default,
+        },
+        timeout=30,
+    )
+    _wait_and_report(data["request"]["id"], wait_s, json_out)
+
+
+@human_app.command("wait")
+def human_wait(
+    request_id: str = typer.Argument(..., help="Request id returned by ask-human (hr_...)."),
+    timeout: str = typer.Option("9m", "--timeout", "-t", help="How long to wait (e.g. 9m)."),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Keep waiting for the answer to an earlier ask-human question."""
+    _wait_and_report(request_id, _parse_wait_timeout(timeout, json_out), json_out)
+
+
+@human_app.command("list")
+def human_list(
+    all_: bool = typer.Option(False, "--all", help="Include answered/expired requests."),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """List questions waiting for an answer."""
+    params = {} if all_ else {"status": "pending"}
+    data = _human_call("GET", "/api/human/requests", json_out, params=params, timeout=10)
+    if json_out:
+        _print_json(data)
+        return
+    if not data["requests"]:
+        typer.echo("No questions." if all_ else "No questions waiting.")
+    for r in data["requests"]:
+        answer = f" → {r['answer']}" if r["answer"] else ""
+        typer.echo(f"{r['id']}  {r['status']:<9} {r['question'][:80]}{answer}")
+
+
+@human_app.command("answer")
+def human_answer(
+    request_id: str = typer.Argument(..., help="Request id (hr_...)."),
+    answer: str = typer.Argument(..., help="The answer to send back to the waiting agent."),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Answer a waiting question from the terminal instead of Telegram."""
+    data = _human_call(
+        "POST", f"/api/human/requests/{request_id}/answer", json_out, json={"answer": answer}, timeout=15
+    )
+    if json_out:
+        _print_json(data)
+    else:
+        typer.echo(f"✅ Answered {request_id}.")
+
+
+@human_app.command("cancel")
+def human_cancel(
+    request_id: str = typer.Argument(..., help="Request id (hr_...)."),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Withdraw a question (e.g. the agent no longer needs the answer)."""
+    data = _human_call("POST", f"/api/human/requests/{request_id}/cancel", json_out, timeout=15)
+    if json_out:
+        _print_json(data)
+    else:
+        typer.echo(f"🚫 Cancelled {request_id}.")
 
 
 # ---------- Schedule Subcommands ----------

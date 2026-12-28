@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +34,7 @@ from screenpulse.capture import (
 from screenpulse.config import AppConfig, get_captures_dir, load_config, save_config
 from screenpulse.db import CaptureRecord, Database, ScheduleRecord, utcnow_iso
 from screenpulse.durations import format_duration, parse_duration_seconds
+from screenpulse.human import HumanRequestError, HumanRequestService, parse_callback_data
 from screenpulse.telegram import (
     BotReply,
     TelegramClient,
@@ -53,6 +56,8 @@ TELEGRAM_BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "watch", "description": "Quick interval watch (e.g. /watch 15m)"},
     {"command": "pause", "description": "Pause all scheduled captures"},
     {"command": "resume", "description": "Resume scheduled captures"},
+    {"command": "pending", "description": "Questions your agents are waiting on"},
+    {"command": "answer", "description": "Answer the waiting question (/answer <text>)"},
     {"command": "help", "description": "Command reference"},
 ]
 
@@ -127,6 +132,12 @@ class ScreenPulseEngine:
         self._telegram_factory = telegram_factory
         self._schedule_reload_callback: Any | None = None
         self.agent = AgentBridge(self.db, on_event=self.events.publish)
+        self.human = HumanRequestService(
+            self.db, make_client=self.make_telegram_client, publish=self.events.publish
+        )
+        # Plain-text messages that arrived while a question was open, held until the user
+        # picks where they go (answer vs. agent). token -> (monotonic time, text)
+        self._held_messages: dict[str, tuple[float, str]] = {}
 
     def set_schedule_reload_callback(self, cb: Any) -> None:
         self._schedule_reload_callback = cb
@@ -781,9 +792,80 @@ class ScreenPulseEngine:
             )
         return None
 
+    HELD_MESSAGE_TTL_SECONDS = 3600
+    HELD_MESSAGE_MAX = 50
+
+    def _hold_message(self, text: str) -> str:
+        now = time.monotonic()
+        for tok, (ts, _) in list(self._held_messages.items()):
+            if now - ts > self.HELD_MESSAGE_TTL_SECONDS:
+                del self._held_messages[tok]
+        while len(self._held_messages) >= self.HELD_MESSAGE_MAX:
+            del self._held_messages[next(iter(self._held_messages))]
+        token = secrets.token_hex(4)
+        self._held_messages[token] = (now, text)
+        return token
+
+    def _take_held_message(self, token: str) -> str | None:
+        entry = self._held_messages.pop(token, None)
+        if entry is None or time.monotonic() - entry[0] > self.HELD_MESSAGE_TTL_SECONDS:
+            return None
+        return entry[1]
+
+    def _build_route_choice_reply(self, text: str, pending: list[Any], *, agent_allowed: bool) -> BotReply:
+        """Ask where a plain message should go while agents are waiting on answers."""
+        token = self._hold_message(text)
+        rows: list[list[tuple[str, str]]] = []
+        for req in pending[:5]:
+            label = format_agent_label(req.agent) if req.agent else "Agent"
+            snippet = req.question if len(req.question) <= 28 else req.question[:27] + "…"
+            rows.append([(f"↩️ Answer {label}: {snippet}", f"hra:{token}:{req.id}")])
+        if agent_allowed:
+            rows.append([("🤖 Send to agent instead", f"hrs:{token}")])
+        if len(pending) == 1:
+            label = format_agent_label(pending[0].agent) if pending[0].agent else "An agent"
+            intro = f"{label} is waiting on your answer. Is this message the answer?"
+        else:
+            intro = f"{len(pending)} agents are waiting on answers. Where should this message go?"
+        return BotReply(text=intro, reply_markup=inline_keyboard(rows))
+
+    async def _route_held_message(self, data: str) -> BotReply:
+        if data.startswith("hra:"):
+            try:
+                token, req_id = data[4:].split(":", 1)
+            except ValueError:
+                return BotReply(toast="Invalid button")
+            text = self._take_held_message(token)
+            if text is None:
+                return BotReply(text="That message expired. Please send it again.", edit=True)
+            try:
+                done = await self.human.resolve(req_id, text, via="telegram_text")
+            except HumanRequestError as exc:
+                return BotReply(text=str(exc), edit=True)
+            if done is None:
+                return BotReply(
+                    text="That question was already answered, so your message wasn't used.", edit=True
+                )
+            label = format_agent_label(done.agent) if done.agent else "the agent"
+            return BotReply(text=f"✅ Sent to {label} as the answer.", edit=True, toast="Answer sent")
+
+        token = data[4:]
+        text = self._take_held_message(token)
+        if text is None:
+            return BotReply(text="That message expired. Please send it again.", edit=True)
+        err = await self._dispatch_telegram_agent(text)
+        if isinstance(err, BotReply):
+            err.edit = True
+            return err
+        return BotReply(text="🤖 Sent to your agent.", edit=True, toast="Sent to agent")
+
     async def handle_telegram_text(self, text: str) -> BotReply | str | None:
         """Handle non-command plain text messages from the owner's Telegram chat."""
         cfg = self.get_config()
+        pending = self.human.list_pending()
+        if pending:
+            agent_allowed = cfg.agent.enabled and cfg.agent.plain_text_to_agent
+            return self._build_route_choice_reply(text, pending, agent_allowed=agent_allowed)
         if not cfg.agent.enabled:
             return None
         if not cfg.agent.plain_text_to_agent:
@@ -793,8 +875,69 @@ class ScreenPulseEngine:
             )
         return await self._dispatch_telegram_agent(text)
 
+    async def handle_telegram_reply(self, reply_to_message_id: int, text: str) -> BotReply | str | None:
+        """Route a Telegram reply to the ask-human question it replies to (None = not one)."""
+        req = self.db.get_pending_human_request_by_message(reply_to_message_id)
+        if req is None:
+            return None
+        done = await self.human.resolve(req.id, text, via="telegram_reply")
+        if done is None:
+            return "That question was already answered."
+        label = format_agent_label(done.agent) if done.agent else "the agent"
+        return f"✅ Sent to {label}."
+
+    def _build_pending_reply(self) -> BotReply:
+        pending = self.human.list_pending()
+        if not pending:
+            return BotReply(text="No agent is waiting on you right now.")
+        lines = ["Agents waiting on you (reply to the question message, or use /answer):", ""]
+        for req in pending[:10]:
+            label = format_agent_label(req.agent) if req.agent else "Agent"
+            lines.append(f"• {req.id} [{label}] {req.question[:120]}")
+        return BotReply(text="\n".join(lines))
+
+    async def _answer_command(self, args: list[str]) -> BotReply | str:
+        text = " ".join(args).strip()
+        pending = self.human.list_pending()
+        if args and args[0].startswith("hr_"):
+            target_id, text = args[0], " ".join(args[1:]).strip()
+            if not text:
+                return "Usage: /answer <id> <text>"
+        elif len(pending) == 1:
+            target_id = pending[0].id
+        elif not pending:
+            return "No agent is waiting on you right now."
+        else:
+            return BotReply(
+                text=(
+                    f"{len(pending)} questions are waiting. Reply to the one you mean, "
+                    "or use /answer <id> <text>. See /pending."
+                )
+            )
+        if not text:
+            return "Usage: /answer <text>"
+        try:
+            done = await self.human.resolve(target_id, text, via="telegram_command")
+        except HumanRequestError as exc:
+            return str(exc)
+        if done is None:
+            return "That question was already answered."
+        label = format_agent_label(done.agent) if done.agent else "the agent"
+        return f"✅ Sent to {label}."
+
     async def handle_telegram_callback(self, data: str) -> BotReply | str | None:
         """Handle inline keyboard button taps from the owner's Telegram chat."""
+        if data.startswith(("hra:", "hrs:")):
+            return await self._route_held_message(data)
+
+        hr = parse_callback_data(data)
+        if hr is not None:
+            try:
+                done = await self.human.resolve_choice(*hr)
+            except HumanRequestError as exc:
+                return BotReply(toast=str(exc))
+            return BotReply(toast="✅ Answer sent" if done else "Already answered")
+
         if data == "noop":
             return BotReply(toast="")
 
@@ -975,6 +1118,10 @@ class ScreenPulseEngine:
                     "/project <name|#|path> — Switch project directly\n"
                     "/new — Start a fresh conversation\n"
                     "/cancel — Stop a running agent turn"
+                    "\n\n❓ Agent Questions:\n"
+                    "Tap a button, reply to the question, or just type: the bot asks where it goes\n"
+                    "/pending — Questions your agents are waiting on\n"
+                    "/answer [id] <text> — Answer without replying"
                 ),
                 reply_markup=inline_keyboard([[("🎛 Open Control Panel", "menu")]]),
             )
@@ -984,6 +1131,12 @@ class ScreenPulseEngine:
             if not prompt:
                 return "Usage: /ask <your message for the coding agent>"
             return await self._dispatch_telegram_agent(prompt)
+
+        if cmd == "/pending":
+            return self._build_pending_reply()
+
+        if cmd == "/answer":
+            return await self._answer_command(args)
 
         if cmd == "/cancel":
             cancelled = await self.agent.cancel()

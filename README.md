@@ -8,6 +8,7 @@ Monitor heavy cloud tasks, ML training runs, and live terminal logs from your Ma
 - **Flexible scheduling**: intervals (`--every 15m`), cron expressions (`--cron "*/15 * * * *"`), auto-expiring runs (`--until 4h`), skip-if-unchanged diffing, and **stall alerts** (`--stall-after 3`).
 - **Local Web Dashboard (`http://127.0.0.1:7842`)**: live controls, interactive Retina-aware drag-to-crop region picker, schedule CRUD, screenshot gallery with lightbox & resend, keep-awake toggle, and Telegram setup wizard.
 - **Two-way Telegram Bot** (long-polling, strictly allowlisted to your `chat_id`): `/snap`, `/snap hd`, `/snap Ghostty`, `/windows`, `/status`, `/pause`, `/resume`, `/watch 15m`.
+- **Ask-human round trip**: an agent asks you a question (`screenpulse ask-human "Roll back?" --choice Yes --choice No`), you tap a button or reply on Telegram, and your answer comes back to *that same agent* on stdout.
 - **Agent-first CLI**: `--json` output and predictable exit codes, plus a ready-to-use `SKILL.md` for Claude Code / Codex / pi.
 
 ## Install (macOS)
@@ -66,6 +67,12 @@ screenpulse schedule add \
   --until 4h \
   --stall-after 3 \
   --json
+
+# Ask a question on Telegram and wait for the answer (exit 3 = not answered yet)
+screenpulse ask-human "Loss diverged at step 4k. Roll back?" \
+  --choice "Roll back" --choice "Keep going" --expires 2h --default "Keep going" --json
+screenpulse human wait <id> --json   # keep waiting on the same question
+screenpulse human list               # questions still waiting
 
 # Keep Mac display awake for 4 hours while monitoring
 screenpulse awake on --for 4h --json

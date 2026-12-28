@@ -35,6 +35,7 @@ from screenpulse.config import get_home_dir, load_config, save_config
 from screenpulse.db import Database
 from screenpulse.durations import parse_duration_seconds, parse_expiry, validate_cron
 from screenpulse.engine import TELEGRAM_BOT_COMMANDS, EventBus, ScreenPulseEngine
+from screenpulse.human import HumanRequestError
 from screenpulse.scheduler import ScheduleRunner
 from screenpulse.telegram import TelegramBotPoller, TelegramClient, TelegramError
 
@@ -209,6 +210,19 @@ class SettingsUpdateRequest(BaseModel):
     agent_continue_latest: bool | None = None
 
 
+class HumanAskRequest(BaseModel):
+    question: str = Field(..., min_length=1)
+    choices: list[str] = Field(default_factory=list)
+    agent: str | None = None
+    cwd: str | None = None
+    expires_in_seconds: int | None = Field(default=None, gt=0)
+    default_answer: str | None = None
+
+
+class HumanAnswerRequest(BaseModel):
+    answer: str = Field(..., min_length=1)
+
+
 class TelegramDetectRequest(BaseModel):
     bot_token: str | None = None
 
@@ -244,6 +258,7 @@ def create_app(
         on_command=engine.handle_telegram_command,
         on_message=engine.handle_telegram_text,
         on_callback=engine.handle_telegram_callback,
+        on_reply=engine.handle_telegram_reply,
         bot_commands=TELEGRAM_BOT_COMMANDS,
     )
 
@@ -251,6 +266,7 @@ def create_app(
     async def lifespan(_app: FastAPI):
         if enable_background:
             scheduler.start()
+            engine.human.start()
             if enable_bot:
                 bot_poller.start()
             database.log_event("info", "server", "ScreenPulse server started.")
@@ -259,6 +275,7 @@ def create_app(
         finally:
             if enable_background:
                 await bot_poller.stop()
+                await engine.human.stop()
                 await scheduler.stop()
 
     app = FastAPI(title="ScreenPulse", version=__version__, lifespan=lifespan)
@@ -768,6 +785,74 @@ def create_app(
         except AgentError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return res.to_dict()
+
+    # ---------- ask-human ----------
+
+    HUMAN_WAIT_MAX_SECONDS = 120
+
+    @app.post("/api/human/requests")
+    async def api_human_create(req: HumanAskRequest) -> dict[str, Any]:
+        if not load_config().telegram.is_configured:
+            raise HTTPException(status_code=400, detail="Telegram is not configured. Run 'screenpulse init'.")
+        try:
+            rec = await engine.human.create(
+                req.question,
+                choices=req.choices,
+                agent=req.agent,
+                cwd=req.cwd,
+                expires_in_seconds=req.expires_in_seconds,
+                default_answer=req.default_answer,
+            )
+        except HumanRequestError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except TelegramError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"ok": True, "request": rec.to_dict()}
+
+    @app.get("/api/human/requests")
+    async def api_human_list(
+        status: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        return {"requests": [r.to_dict() for r in database.list_human_requests(status=status, limit=limit)]}
+
+    @app.get("/api/human/requests/{req_id}")
+    async def api_human_get(req_id: str) -> dict[str, Any]:
+        try:
+            return {"request": engine.human.get(req_id).to_dict()}
+        except HumanRequestError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/human/requests/{req_id}/wait")
+    async def api_human_wait(
+        req_id: str, timeout: float = Query(default=60, ge=0, le=HUMAN_WAIT_MAX_SECONDS)
+    ) -> dict[str, Any]:
+        try:
+            rec = await engine.human.wait(req_id, timeout=timeout)
+        except HumanRequestError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"request": rec.to_dict()}
+
+    @app.post("/api/human/requests/{req_id}/answer")
+    async def api_human_answer(req_id: str, req: HumanAnswerRequest) -> dict[str, Any]:
+        try:
+            rec = await engine.human.resolve(req_id, req.answer, via="api")
+        except HumanRequestError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if rec is None:
+            raise HTTPException(status_code=409, detail="Request is no longer pending.")
+        return {"ok": True, "request": rec.to_dict()}
+
+    @app.post("/api/human/requests/{req_id}/cancel")
+    async def api_human_cancel(req_id: str) -> dict[str, Any]:
+        try:
+            engine.human.get(req_id)
+            rec = await engine.human.cancel(req_id)
+        except HumanRequestError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if rec is None:
+            raise HTTPException(status_code=409, detail="Request is no longer pending.")
+        return {"ok": True, "request": rec.to_dict()}
 
     @app.post("/api/telegram/detect-chat")
     async def api_detect_chat(req: TelegramDetectRequest) -> dict[str, Any]:
