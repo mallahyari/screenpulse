@@ -521,83 +521,28 @@ class AgentBridge:
                 model=eff_model,
             )
 
-            # Ensure child process has rich PATH (Homebrew, nvm, ~/.local/bin for screenpulse CLI!)
-            env = os.environ.copy()
-            extra_paths = [
-                str(Path.home() / ".local" / "bin"),
-                "/opt/homebrew/bin",
-                "/usr/local/bin",
-                str(Path(binary).parent),
-            ]
-            current_path = env.get("PATH", "")
-            env["PATH"] = ":".join(extra_paths + ([current_path] if current_path else []))
-            env["SCREENPULSE_AGENT"] = format_agent_label(eff_provider)
-            env["SCREENPULSE_BRIDGE"] = "1"  # tells the ScreenPulse hook this is a one-shot run
-
-            self._running = True
             self._running_prompt = clean_prompt
-            self._running_started_at = time.monotonic()
-            self._cancelled_flag = False
-            self._emit("agent_status", self.get_status())
-
             t0 = time.monotonic()
-            status = "ok"
+            status, stdout_str, stderr_str, rc = await self._execute(
+                cmd, cwd=eff_cwd, provider=eff_provider, binary=binary, timeout=cfg.timeout_seconds
+            )
             reply = ""
             new_sid: str | None = session_id or None
             cost_usd: float | None = None
-
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    cwd=eff_cwd,
-                    env=env,
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                self._active_proc = proc
-                try:
-                    raw_out, raw_err = await asyncio.wait_for(
-                        proc.communicate(),
-                        timeout=max(15, int(cfg.timeout_seconds)),
-                    )
-                except asyncio.TimeoutError:
-                    status = "timeout"
-                    try:
-                        proc.terminate()
-                        await asyncio.wait_for(proc.wait(), timeout=3.0)
-                    except Exception:
-                        try:
-                            proc.kill()
-                        except ProcessLookupError:
-                            pass
-                    reply = f"⏱ Agent timed out after {cfg.timeout_seconds}s."
-                else:
-                    stdout_str = raw_out.decode("utf-8", errors="replace")
-                    stderr_str = raw_err.decode("utf-8", errors="replace")
-                    if self._cancelled_flag:
-                        status = "cancelled"
-                        reply = "🛑 Cancelled."
-                    elif eff_provider == "claude":
-                        reply, parsed_sid, cost_usd, is_err = parse_claude_json_output(
-                            stdout_str, stderr_str, proc.returncode or 0
-                        )
-                        if parsed_sid:
-                            new_sid = parsed_sid
-                        if is_err:
-                            status = "error"
-                    else:
-                        reply = stdout_str.strip() or stderr_str.strip() or "(empty response)"
-                        if (proc.returncode or 0) != 0:
-                            status = "error"
-            except Exception as exc:
-                status = "error"
-                reply = f"Failed to execute {eff_provider}: {exc}"
-            finally:
-                self._active_proc = None
-                self._running = False
-                self._running_prompt = ""
-                self._running_started_at = None
+            if status == "timeout":
+                reply = f"⏱ Agent timed out after {cfg.timeout_seconds}s."
+            elif status == "cancelled":
+                reply = "🛑 Cancelled."
+            elif status == "error" and rc is None:
+                reply = stderr_str
+            elif eff_provider == "claude":
+                reply, parsed_sid, cost_usd, is_err = parse_claude_json_output(stdout_str, stderr_str, rc or 0)
+                if parsed_sid:
+                    new_sid = parsed_sid
+                status = "error" if is_err else "ok"
+            else:
+                reply = stdout_str.strip() or stderr_str.strip() or "(empty response)"
+                status = "error" if (rc or 0) != 0 else "ok"
 
             duration_ms = int((time.monotonic() - t0) * 1000)
 
@@ -640,6 +585,112 @@ class AgentBridge:
                 duration_ms=duration_ms,
                 cost_usd=cost_usd,
             )
+
+    @staticmethod
+    def _child_env(binary: str, provider: str) -> dict[str, str]:
+        # Rich PATH under launchd (Homebrew, nvm, ~/.local/bin for the screenpulse CLI).
+        env = os.environ.copy()
+        extra_paths = [
+            str(Path.home() / ".local" / "bin"),
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            str(Path(binary).parent),
+        ]
+        current_path = env.get("PATH", "")
+        env["PATH"] = ":".join(extra_paths + ([current_path] if current_path else []))
+        env["SCREENPULSE_AGENT"] = format_agent_label(provider)
+        env["SCREENPULSE_BRIDGE"] = "1"  # tells the ScreenPulse hook this is a one-shot run
+        return env
+
+    async def _execute(
+        self, cmd: list[str], *, cwd: str, provider: str, binary: str, timeout: int
+    ) -> tuple[str, str, str, int | None]:
+        """Run one headless agent process. Returns (status, stdout, stderr, returncode).
+
+        status is 'ok' (process finished; caller inspects output), 'timeout', 'cancelled' or
+        'error' (could not start: returncode None, message in stderr). Callers hold self._lock.
+        """
+        self._running = True
+        self._running_started_at = time.monotonic()
+        self._cancelled_flag = False
+        self._emit("agent_status", self.get_status())
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=cwd,
+                env=self._child_env(binary, provider),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            self._active_proc = proc
+            try:
+                raw_out, raw_err = await asyncio.wait_for(
+                    proc.communicate(), timeout=max(15, int(timeout))
+                )
+            except asyncio.TimeoutError:
+                try:
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), timeout=3.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                return "timeout", "", "", proc.returncode
+            out = raw_out.decode("utf-8", errors="replace")
+            err = raw_err.decode("utf-8", errors="replace")
+            if self._cancelled_flag:
+                return "cancelled", out, err, proc.returncode
+            return "ok", out, err, proc.returncode or 0
+        except Exception as exc:
+            return "error", "", f"Failed to execute {provider}: {exc}", None
+        finally:
+            self._active_proc = None
+            self._running = False
+            self._running_prompt = ""
+            self._running_started_at = None
+
+    async def run_fork(self, *, session_id: str, cwd: str, prompt: str) -> tuple[str, str]:
+        """Answer from a forked copy of an existing Claude Code session (full history, new id).
+
+        The original session is not touched. Returns (status, reply).
+        """
+        if self._lock.locked():
+            raise AgentError("The agent bridge is busy with another prompt. Try again in a moment.")
+        async with self._lock:
+            cfg = load_config().agent
+            binary = resolve_agent_binary("claude", cfg.binary if cfg.provider == "claude" else "")
+            if not binary:
+                raise AgentError("Could not find the 'claude' executable on PATH.")
+            if not Path(cwd).is_dir():
+                raise AgentError(f"Project directory no longer exists: {cwd}")
+            mode = cfg.permission_mode if cfg.permission_mode in VALID_PERMISSION_MODES else "auto"
+            cmd = [
+                binary, "-p", "--output-format", "json",
+                "--permission-mode", mode, "--permission-prompts", "none",
+                "--resume", session_id, "--fork-session",
+            ]
+            if cfg.model.strip():
+                cmd.extend(["--model", cfg.model.strip()])
+            cmd.extend(["--", prompt])
+            self._running_prompt = prompt
+            status, out, err, rc = await self._execute(
+                cmd, cwd=cwd, provider="claude", binary=binary, timeout=cfg.timeout_seconds
+            )
+            if status == "timeout":
+                return status, f"⏱ The forked copy timed out after {cfg.timeout_seconds}s."
+            if status == "cancelled":
+                return status, "🛑 Cancelled."
+            if status == "error" and rc is None:
+                return status, err
+            reply, _sid, _cost, is_err = parse_claude_json_output(out, err, rc or 0)
+            self.db.log_event(
+                "info" if not is_err else "warning",
+                "agent",
+                f"[fork] claude ({Path(cwd).name}) from session {session_id[:8]} -> {'error' if is_err else 'ok'}",
+            )
+            return ("error" if is_err else "ok"), reply
 
     def start_background_turn(
         self,
