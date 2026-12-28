@@ -532,6 +532,7 @@ class AgentBridge:
             current_path = env.get("PATH", "")
             env["PATH"] = ":".join(extra_paths + ([current_path] if current_path else []))
             env["SCREENPULSE_AGENT"] = format_agent_label(eff_provider)
+            env["SCREENPULSE_BRIDGE"] = "1"  # tells the ScreenPulse hook this is a one-shot run
 
             self._running = True
             self._running_prompt = clean_prompt

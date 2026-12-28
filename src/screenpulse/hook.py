@@ -23,9 +23,22 @@ DELIVERY_EVENTS = (*CONTEXT_EVENTS, "Stop")
 HOOK_LABEL = "Claude Code"
 
 
-def handle_hook_event(data: dict[str, Any], db: Any = None) -> dict[str, Any] | None:
+def is_messageable_session(env: Any) -> bool:
+    """Only interactive sessions can receive messages. Headless runs (`claude -p`, the SDK, and
+    the ScreenPulse agent bridge) exit after one answer, so they are not message targets."""
+    if env.get("SCREENPULSE_BRIDGE"):
+        return False
+    return not str(env.get("CLAUDE_CODE_ENTRYPOINT", "")).startswith("sdk")
+
+
+def handle_hook_event(
+    data: dict[str, Any], db: Any = None, env: Any = None
+) -> dict[str, Any] | None:
     from screenpulse.db import Database
     from screenpulse.inbox import compute_agent_id, format_inbox_context
+
+    if not is_messageable_session(os.environ if env is None else env):
+        return None
 
     event = str(data.get("hook_event_name") or "")
     session_id = str(data.get("session_id") or "").strip()

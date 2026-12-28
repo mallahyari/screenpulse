@@ -306,7 +306,7 @@ async def test_plain_text_while_question_open_asks_where_it_goes(tmp_path, monke
     assert "Claude Code is waiting on your answer" in prompt["text"]
     buttons = _buttons(prompt)
     assert buttons[0][0].startswith("↩️ Answer Claude Code: Roll back?")
-    assert buttons[1] == ("🤖 Send to agent instead", buttons[1][1])
+    assert buttons[1][0].startswith("🤖 New headless agent")
     assert engine.human.get(req.id).is_pending  # nothing happens until the user picks
 
     await poller.handle_update(_tap(buttons[0][1]), allowed_chat_id=CHAT, client=client)
@@ -337,7 +337,7 @@ async def test_send_to_agent_instead_forwards_and_leaves_question_open(tmp_path,
 
     assert forwarded == ["check GPU memory"]
     assert engine.human.get(req.id).is_pending
-    assert "Sent to your agent" in tg.sent("editMessageText")[-1]["text"]
+    assert "Sent to a new headless agent" in tg.sent("editMessageText")[-1]["text"]
 
 
 async def test_route_prompt_lists_every_open_question_and_respects_agent_settings(tmp_path, monkeypatch):

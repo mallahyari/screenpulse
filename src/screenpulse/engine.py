@@ -8,7 +8,7 @@ import logging
 import secrets
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -137,9 +137,11 @@ class ScreenPulseEngine:
         self.human = HumanRequestService(
             self.db, make_client=self.make_telegram_client, publish=self.events.publish
         )
-        # Plain-text messages that arrived while a question was open, held until the user
-        # picks where they go (answer vs. agent). token -> (monotonic time, text)
+        # Plain-text messages held until the user picks where they go. token -> (monotonic time, text)
         self._held_messages: dict[str, tuple[float, str]] = {}
+        # Where plain messages go without asking, after the user picked once:
+        # (agent_id or BRIDGE_TARGET, monotonic time of last use)
+        self._sticky_target: tuple[str, float] | None = None
 
     def set_schedule_reload_callback(self, cb: Any) -> None:
         self._schedule_reload_callback = cb
@@ -801,6 +803,38 @@ class ScreenPulseEngine:
 
     HELD_MESSAGE_TTL_SECONDS = 3600
     HELD_MESSAGE_MAX = 50
+    STICKY_TTL_SECONDS = 30 * 60
+    RECENT_AGENT_WINDOW = timedelta(hours=2)
+    BRIDGE_TARGET = "__bridge__"
+
+    def _get_sticky(self) -> str | None:
+        if self._sticky_target is None:
+            return None
+        target, ts = self._sticky_target
+        if time.monotonic() - ts > self.STICKY_TTL_SECONDS:
+            self._sticky_target = None
+            return None
+        if target != self.BRIDGE_TARGET and self.db.get_live_agent(target) is None:
+            self._sticky_target = None
+            return None
+        return target
+
+    def _set_sticky(self, target: str | None) -> None:
+        self._sticky_target = (target, time.monotonic()) if target else None
+
+    def _recent_agents(self) -> list[Any]:
+        return self.db.list_live_agents(since=datetime.now(timezone.utc) - self.RECENT_AGENT_WINDOW)
+
+    def _bridge_label(self) -> str:
+        try:
+            project = Path(self.agent.get_current_session().cwd).name
+        except Exception:
+            project = ""
+        return f"🤖 New headless agent ({project})" if project else "🤖 New headless agent"
+
+    @staticmethod
+    def _switch_keyboard() -> dict[str, Any]:
+        return inline_keyboard([[("🔀 Switch", "to:switch")]])
 
     def _hold_message(self, text: str) -> str:
         now = time.monotonic()
@@ -819,24 +853,63 @@ class ScreenPulseEngine:
             return None
         return entry[1]
 
-    def _build_route_choice_reply(self, text: str, pending: list[Any], *, agent_allowed: bool) -> BotReply:
-        """Ask where a plain message should go while agents are waiting on answers."""
+    def _build_route_choice_reply(
+        self, text: str, pending: list[Any], agents: list[Any], *, agent_allowed: bool
+    ) -> BotReply:
+        """Ask where a plain message should go: answer a question, a running agent, or the bridge."""
         token = self._hold_message(text)
         rows: list[list[tuple[str, str]]] = []
         for req in pending[:5]:
             label = format_agent_label(req.agent) if req.agent else "Agent"
             snippet = req.question if len(req.question) <= 28 else req.question[:27] + "…"
             rows.append([(f"↩️ Answer {label}: {snippet}", f"hra:{token}:{req.id}")])
+        state_label = {"working": "working", "idle": "idle", "no_hook": "no hook"}
+        for agent in agents[:5]:
+            rows.append(
+                [(f"📬 {agent_display(agent)} ({state_label[agent_state(agent)]})"[:60], f"hri:{token}:{agent.id}")]
+            )
         if agent_allowed:
-            rows.append([("🤖 Send to agent instead", f"hrs:{token}")])
-        if len(pending) == 1:
+            rows.append([(self._bridge_label(), f"hrs:{token}")])
+        if pending and len(pending) == 1:
             label = format_agent_label(pending[0].agent) if pending[0].agent else "An agent"
             intro = f"{label} is waiting on your answer. Is this message the answer?"
-        else:
+        elif pending:
             intro = f"{len(pending)} agents are waiting on answers. Where should this message go?"
+        else:
+            intro = "Which agent is this message for?"
+        if agents:
+            intro += "\nI'll remember your pick for the next messages."
         return BotReply(text=intro, reply_markup=inline_keyboard(rows))
 
+    def _queue_to_agent_id(self, agent_id: str, text: str, *, source: str) -> str:
+        agent = self.db.get_live_agent(agent_id)
+        msg = self.db.enqueue_inbox(agent_id=agent_id, text=text, source=source)
+        name = agent_display(agent) if agent else "the agent"
+        self.db.log_event("info", "inbox", f"Queued message #{msg.id} for {name}: {text[:100]}")
+        self.events.publish("inbox_changed", msg.to_dict())
+        note = delivery_note(agent) if agent else ""
+        return f"📬 Sent to {name}. {note}".strip()
+
     async def _route_held_message(self, data: str) -> BotReply:
+        if data.startswith("hri:"):
+            try:
+                token, agent_id = data[4:].split(":", 1)
+            except ValueError:
+                return BotReply(toast="Invalid button")
+            text = self._take_held_message(token)
+            if text is None:
+                return BotReply(text="That message expired. Please send it again.", edit=True)
+            if self.db.get_live_agent(agent_id) is None:
+                return BotReply(text="That agent is no longer known. Use /to to pick another.", edit=True)
+            ack = self._queue_to_agent_id(agent_id, text, source="telegram_text")
+            self._set_sticky(agent_id)
+            return BotReply(
+                text=f"{ack}\n💬 Your next messages go here too (until you switch, or 30 min idle).",
+                edit=True,
+                reply_markup=self._switch_keyboard(),
+                toast="Sent",
+            )
+
         if data.startswith("hra:"):
             try:
                 token, req_id = data[4:].split(":", 1)
@@ -864,15 +937,38 @@ class ScreenPulseEngine:
         if isinstance(err, BotReply):
             err.edit = True
             return err
-        return BotReply(text="🤖 Sent to your agent.", edit=True, toast="Sent to agent")
+        if self._recent_agents():
+            self._set_sticky(self.BRIDGE_TARGET)
+        return BotReply(
+            text="🤖 Sent to a new headless agent.\n💬 Your next messages go there too (until you switch, or 30 min idle).",
+            edit=True,
+            reply_markup=self._switch_keyboard(),
+            toast="Sent to agent",
+        )
 
     async def handle_telegram_text(self, text: str) -> BotReply | str | None:
         """Handle non-command plain text messages from the owner's Telegram chat."""
         cfg = self.get_config()
+        agent_allowed = cfg.agent.enabled and cfg.agent.plain_text_to_agent
         pending = self.human.list_pending()
+        agents = self._recent_agents()
         if pending:
-            agent_allowed = cfg.agent.enabled and cfg.agent.plain_text_to_agent
-            return self._build_route_choice_reply(text, pending, agent_allowed=agent_allowed)
+            return self._build_route_choice_reply(text, pending, agents, agent_allowed=agent_allowed)
+
+        sticky = self._get_sticky()
+        if sticky and sticky != self.BRIDGE_TARGET:
+            self._set_sticky(sticky)
+            return BotReply(
+                text=self._queue_to_agent_id(sticky, text, source="telegram_text"),
+                reply_markup=self._switch_keyboard(),
+            )
+        if sticky == self.BRIDGE_TARGET and agent_allowed:
+            self._set_sticky(sticky)
+            return await self._dispatch_telegram_agent(text)
+
+        if agents:
+            # A running agent may be the one you mean: ask instead of starting a new headless one.
+            return self._build_route_choice_reply(text, [], agents, agent_allowed=agent_allowed)
         if not cfg.agent.enabled:
             return None
         if not cfg.agent.plain_text_to_agent:
@@ -893,55 +989,69 @@ class ScreenPulseEngine:
         label = format_agent_label(done.agent) if done.agent else "the agent"
         return f"✅ Sent to {label}."
 
-    def _queue_for_agent(self, reply_to_message_id: int, text: str) -> str | None:
+    def _queue_for_agent(self, reply_to_message_id: int, text: str) -> BotReply | None:
         """A reply to a message an agent sent goes to that agent's inbox (None = not an agent message)."""
         agent_id = self.db.get_outbound_agent_id(reply_to_message_id)
         if agent_id is None:
             return None
-        agent = self.db.get_live_agent(agent_id)
-        msg = self.db.enqueue_inbox(
-            agent_id=agent_id, text=text, source="telegram_reply", telegram_message_id=None
-        )
-        name = agent_display(agent) if agent else "the agent"
-        self.db.log_event("info", "inbox", f"Queued message #{msg.id} for {name}: {text[:100]}")
-        self.events.publish("inbox_changed", msg.to_dict())
-        note = delivery_note(agent) if agent else ""
-        return f"📬 Sent to {name}. {note}".strip()
+        ack = self._queue_to_agent_id(agent_id, text, source="telegram_reply")
+        self._set_sticky(agent_id)
+        return BotReply(text=ack, reply_markup=self._switch_keyboard())
 
-    def _build_agents_reply(self) -> BotReply:
+    def _build_agents_reply(self, *, edit: bool = False) -> BotReply:
         agents = self.db.list_live_agents()
-        if not agents:
+        cfg = self.get_config()
+        icon = {"working": "🟢", "idle": "⚪️", "no_hook": "🟡"}
+        sticky = self._get_sticky()
+        rows = [
+            [(f"{'✅ ' if a.id == sticky else ''}{icon[agent_state(a)]} {agent_display(a)}"[:60], f"to:{a.id}")]
+            for a in agents[:10]
+        ]
+        if cfg.agent.enabled:
+            mark = "✅ " if sticky == self.BRIDGE_TARGET else ""
+            rows.append([(f"{mark}{self._bridge_label()}", "to:bridge")])
+        if not rows:
             return BotReply(
                 text=(
                     "No running agents seen in the last 24h.\n"
                     "Agents show up here once they send you something, or on their first tool "
                     "call if the ScreenPulse hook is installed (`screenpulse hook install`)."
-                )
+                ),
+                edit=edit,
             )
-        icon = {"working": "🟢", "idle": "⚪️", "no_hook": "🟡"}
-        rows = [
-            [(f"{icon[agent_state(a)]} {agent_display(a)}"[:60], f"to:{a.id}")] for a in agents[:10]
-        ]
         return BotReply(
             text=(
-                "Which agent do you want to message?\n"
+                "Who should your messages go to?\n"
                 "🟢 working · ⚪️ idle · 🟡 no hook (sees messages only when it checks)"
             ),
             reply_markup=inline_keyboard(rows),
+            edit=edit,
         )
 
-    async def _start_message_to_agent(self, agent_id: str) -> BotReply:
-        agent = self.db.get_live_agent(agent_id)
+    async def _start_message_to_agent(self, target: str) -> BotReply:
+        if target == "switch":
+            return self._build_agents_reply(edit=True)
+        if target == "bridge":
+            self._set_sticky(self.BRIDGE_TARGET)
+            return BotReply(
+                text="💬 Your messages now start a new headless agent (until you switch, or 30 min idle).",
+                edit=True,
+                reply_markup=self._switch_keyboard(),
+                toast="Headless agent",
+            )
+        agent = self.db.get_live_agent(target)
         if agent is None:
             return BotReply(toast="That agent is no longer known")
-        client = self.make_telegram_client()
-        sent = await client.send_message(
-            f"✍️ Message for {agent_display(agent)}: type it as a reply to this message.",
-            reply_markup={"force_reply": True, "input_field_placeholder": "Message for the agent…"},
+        self._set_sticky(target)
+        return BotReply(
+            text=(
+                f"💬 Now talking to {agent_display(agent)}. Just type: your messages go to it "
+                f"(until you switch, or 30 min idle).\n{delivery_note(agent)}"
+            ),
+            edit=True,
+            reply_markup=self._switch_keyboard(),
+            toast=f"Talking to {agent_display(agent)}"[:200],
         )
-        if isinstance(sent.get("message_id"), int):
-            self.db.record_outbound(sent["message_id"], agent_id)
-        return BotReply(toast=f"Writing to {agent_display(agent)}"[:200])
 
     def _build_pending_reply(self) -> BotReply:
         pending = self.human.list_pending()
@@ -984,7 +1094,7 @@ class ScreenPulseEngine:
 
     async def handle_telegram_callback(self, data: str) -> BotReply | str | None:
         """Handle inline keyboard button taps from the owner's Telegram chat."""
-        if data.startswith(("hra:", "hrs:")):
+        if data.startswith(("hra:", "hrs:", "hri:")):
             return await self._route_held_message(data)
 
         if data.startswith("to:"):
