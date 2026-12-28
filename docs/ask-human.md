@@ -106,15 +106,21 @@ Order of precedence in the poller:
 
 1. `callback_query` data `hr:<id>:<i>` → resolve with `choices[i]`.
 2. A message whose `reply_to_message.message_id` matches a pending request → resolve with its text.
-3. `/answer <text>` when **exactly one** request is pending → resolve it. With several pending, it
-   lists them as buttons.
-4. Anything else → existing behavior (command handlers / agent bridge).
+   Questions without buttons are sent with `force_reply`, so Telegram opens the composer as a
+   reply and typing is enough.
+3. `/answer <text>` when **exactly one** request is pending → resolve it. With several pending, use
+   `/answer <id> <text>`.
+4. **Plain text while any question is pending** → the bot holds the message and asks where it goes:
+   one `↩️ Answer <agent>: <question>` button per open question, plus `🤖 Send to agent instead`
+   (shown only if the agent bridge accepts plain text). Nothing is routed until you tap. Held
+   messages live in memory for 1 hour.
+5. Plain text with no pending question → existing behavior (agent bridge).
 
-Plain text is **never** silently taken as an answer. Otherwise a message meant for the agent bridge
-could resolve a question by accident, or the reverse. Replying (or `/answer`) is the explicit signal.
+Plain text is never *silently* taken as an answer, and never silently sent to the agent bridge
+while a question is waiting. Step 4 makes you choose with one tap. (Found in live testing: a
+normal message typed "in answer" went to a different agent session.)
 
-**Code change this needs:** `TelegramBotPoller.handle_update` currently passes only `text` to
-`on_message`. It needs to pass the message dict (or at least `reply_to_message.message_id`).
+`TelegramBotPoller` gained an `on_reply(reply_to_message_id, text)` hook for step 2.
 
 ### New surfaces
 

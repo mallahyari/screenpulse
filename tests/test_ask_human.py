@@ -120,9 +120,10 @@ async def test_reply_to_question_answers_it_and_plain_text_does_not(tmp_path, mo
     qid = req.telegram_message_id
     assert qid is not None
 
-    # Plain text that isn't a reply must not be taken as the answer.
+    # Plain text that isn't a reply is never taken as the answer silently; the bot asks first.
     await poller.handle_update(_msg("ckpt-3500"), allowed_chat_id=CHAT, client=client)
     assert engine.human.get(req.id).is_pending
+    assert "waiting on your answer" in tg.sent("sendMessage")[-1]["text"]
 
     # A reply to some other message falls through too.
     await poller.handle_update(_msg("ckpt-3500", reply_to=qid + 100), allowed_chat_id=CHAT, client=client)
@@ -278,3 +279,89 @@ def test_cli_reports_daemon_down(tmp_path, monkeypatch):
     res = CliRunner().invoke(cli_app, ["ask-human", "hello?", "--json"])
     assert res.exit_code == 2
     assert "daemon is not running" in json.loads(res.output)["error"]
+
+
+def _buttons(body: dict[str, str]) -> list[tuple[str, str]]:
+    kb = json.loads(body["reply_markup"])["inline_keyboard"]
+    return [(b["text"], b["callback_data"]) for row in kb for b in row]
+
+
+async def test_free_text_question_opens_reply_mode(tmp_path, monkeypatch):
+    engine, _poller, tg = _setup(tmp_path, monkeypatch)
+    req = await engine.human.create("Which checkpoint?")
+    markup = json.loads(tg.sent("sendMessage")[0]["reply_markup"])
+    assert markup["force_reply"] is True
+    await engine.human.resolve(req.id, "3500", via="api")
+    # force_reply messages are edited without an inline keyboard.
+    assert "reply_markup" not in tg.sent("editMessageText")[-1]
+
+
+async def test_plain_text_while_question_open_asks_where_it_goes(tmp_path, monkeypatch):
+    engine, poller, tg = _setup(tmp_path, monkeypatch, agent_enabled=True)
+    client = tg.client()
+    req = await engine.human.create("Roll back?", choices=["Yes", "No"], agent="claude")
+
+    await poller.handle_update(_msg("hey. yes i got it"), allowed_chat_id=CHAT, client=client)
+    prompt = tg.sent("sendMessage")[-1]
+    assert "Claude Code is waiting on your answer" in prompt["text"]
+    buttons = _buttons(prompt)
+    assert buttons[0][0].startswith("↩️ Answer Claude Code: Roll back?")
+    assert buttons[1] == ("🤖 Send to agent instead", buttons[1][1])
+    assert engine.human.get(req.id).is_pending  # nothing happens until the user picks
+
+    await poller.handle_update(_tap(buttons[0][1]), allowed_chat_id=CHAT, client=client)
+    done = engine.human.get(req.id)
+    assert (done.status, done.answer, done.answered_via) == ("answered", "hey. yes i got it", "telegram_text")
+    assert "Sent to Claude Code as the answer" in tg.sent("editMessageText")[-1]["text"]
+
+    # The held message is consumed: tapping again reports it expired.
+    await poller.handle_update(_tap(buttons[0][1]), allowed_chat_id=CHAT, client=client)
+    assert "expired" in tg.sent("editMessageText")[-1]["text"]
+
+
+async def test_send_to_agent_instead_forwards_and_leaves_question_open(tmp_path, monkeypatch):
+    engine, poller, tg = _setup(tmp_path, monkeypatch, agent_enabled=True)
+    client = tg.client()
+    forwarded: list[str] = []
+
+    def fake_start(prompt, **_kwargs):
+        forwarded.append(prompt)
+        return None
+
+    monkeypatch.setattr(engine.agent, "start_background_turn", fake_start)
+    req = await engine.human.create("Roll back?", choices=["Yes", "No"])
+
+    await poller.handle_update(_msg("check GPU memory"), allowed_chat_id=CHAT, client=client)
+    send_to_agent = _buttons(tg.sent("sendMessage")[-1])[-1][1]
+    await poller.handle_update(_tap(send_to_agent), allowed_chat_id=CHAT, client=client)
+
+    assert forwarded == ["check GPU memory"]
+    assert engine.human.get(req.id).is_pending
+    assert "Sent to your agent" in tg.sent("editMessageText")[-1]["text"]
+
+
+async def test_route_prompt_lists_every_open_question_and_respects_agent_settings(tmp_path, monkeypatch):
+    engine, poller, tg = _setup(tmp_path, monkeypatch, agent_enabled=False)
+    client = tg.client()
+    a = await engine.human.create("Question A?", agent="claude")
+    b = await engine.human.create("Question B?", agent="pi")
+
+    await poller.handle_update(_msg("42"), allowed_chat_id=CHAT, client=client)
+    prompt = tg.sent("sendMessage")[-1]
+    assert "2 agents are waiting" in prompt["text"]
+    buttons = _buttons(prompt)
+    assert len(buttons) == 2  # agent bridge disabled: no "send to agent" option
+    assert {cb.rsplit(":", 1)[1] for _, cb in buttons} == {a.id, b.id}
+
+    pick_b = next(cb for _, cb in buttons if cb.endswith(b.id))
+    await poller.handle_update(_tap(pick_b), allowed_chat_id=CHAT, client=client)
+    assert engine.human.get(b.id).answer == "42"
+    assert engine.human.get(a.id).is_pending
+
+
+async def test_plain_text_with_no_open_question_still_goes_to_agent(tmp_path, monkeypatch):
+    engine, poller, tg = _setup(tmp_path, monkeypatch, agent_enabled=True)
+    forwarded: list[str] = []
+    monkeypatch.setattr(engine.agent, "start_background_turn", lambda p, **k: forwarded.append(p))
+    await poller.handle_update(_msg("status?"), allowed_chat_id=CHAT, client=tg.client())
+    assert forwarded == ["status?"]

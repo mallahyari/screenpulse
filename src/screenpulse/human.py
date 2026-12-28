@@ -79,9 +79,11 @@ def format_final_text(req: HumanRequestRecord) -> str:
     return "\n".join(base)
 
 
-def question_keyboard(req: HumanRequestRecord) -> dict[str, Any] | None:
+def question_keyboard(req: HumanRequestRecord) -> dict[str, Any]:
     if not req.choices:
-        return None
+        # No buttons: open the user's Telegram composer as a reply to this message,
+        # so whatever they type next is routed to this question.
+        return {"force_reply": True, "input_field_placeholder": "Type your answer…"}
     buttons = [
         {"text": choice, "callback_data": build_callback_data(req.id, i)}
         for i, choice in enumerate(req.choices)
@@ -151,7 +153,8 @@ class HumanRequestService:
             await self._make_client().edit_message_text(
                 format_final_text(req),
                 message_id=req.telegram_message_id,
-                reply_markup={"inline_keyboard": []},
+                # Only inline keyboards can be cleared on edit; force_reply questions have none.
+                reply_markup={"inline_keyboard": []} if req.choices else None,
             )
         except Exception as exc:  # best effort: the answer already reached the agent
             logger.warning("Could not edit ask-human message %s: %s", req.id, exc)
