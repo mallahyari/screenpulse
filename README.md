@@ -133,6 +133,8 @@ The header has the keep-awake toggle and a button to pause all schedules.
 The bot long-polls Telegram, so there's no webhook or public URL. It only responds to the `chat_id` in
 your config. Send `/help` at any time for the full list.
 
+![Telegram control panel opened with /menu, with buttons for snaps, windows, projects, status and keep-awake](docs/images/telegram-control-panel.png)
+
 ### Commands
 
 | Command | What it does |
@@ -165,6 +167,17 @@ You don't need commands to talk to agents. When you type a plain message, the bo
 4. **Otherwise:** it goes to the headless agent bridge, if that's turned on.
 
 **Reply** (swipe left) to anything an agent sent you, and the message goes straight to that agent.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/telegram-agent-picker.png" alt="A plain message, and the bot asking which agent it is for"></td>
+    <td width="50%"><img src="docs/images/telegram-message-agent.png" alt="The message delivered to the running Claude Code session, and the agent's answer"></td>
+  </tr>
+  <tr>
+    <td>You type a plain message; the bot asks which agent it's for.</td>
+    <td>The running Claude Code session gets it after its current step and answers.</td>
+  </tr>
+</table>
 
 ## CLI reference
 
@@ -235,7 +248,20 @@ screenpulse ask-human "Loss diverged at step 4k. Roll back?" \
 ```
 
 You get the question on Telegram with buttons. Tap one, or reply with text, and the answer is printed to
-the agent's stdout. If the agent stops waiting before you answer, it picks the answer up later with
+the agent's stdout.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/telegram-question.png" alt="An agent's progress update, a screenshot of its training log, and a question with three answer buttons"></td>
+    <td width="50%"><img src="docs/images/telegram-answered.png" alt="The same question marked Answered, followed by the agent's confirmation"></td>
+  </tr>
+  <tr>
+    <td>The agent reports progress, sends a screenshot, and asks a question.</td>
+    <td>You tap an answer; the agent gets it and carries on.</td>
+  </tr>
+</table>
+
+If the agent stops waiting before you answer, it picks the answer up later with
 `screenpulse human wait <id>`. You can also answer from a terminal with `screenpulse human answer`.
 
 | Exit code | Meaning |
