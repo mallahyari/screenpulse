@@ -1,5 +1,8 @@
 # ScreenPulse
 
+[![Tests](https://github.com/mallahyari/screenpulse/actions/workflows/tests.yml/badge.svg)](https://github.com/mallahyari/screenpulse/actions/workflows/tests.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+
 Keep an eye on long-running work from your phone. ScreenPulse captures your Mac's screen, a window or a
 cropped log region and sends it to **Telegram**, on demand or on a schedule. It also connects you to your
 coding agents: they can report progress and ask you questions, and you can message the agent that's
