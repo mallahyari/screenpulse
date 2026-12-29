@@ -2,6 +2,7 @@
 
 [![Tests](https://github.com/mallahyari/screenpulse/actions/workflows/tests.yml/badge.svg)](https://github.com/mallahyari/screenpulse/actions/workflows/tests.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/mehdiyari)
 
 Keep an eye on long-running work from your phone. ScreenPulse captures your Mac's screen, a window or a
 cropped log region and sends it to **Telegram**, on demand or on a schedule. It also connects you to your
@@ -31,6 +32,7 @@ You control it from a **local web dashboard**, a **two-way Telegram bot**, and a
 - [Security and privacy](#security-and-privacy)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
+- [Support](#support)
 - [License](#license)
 
 ## Features
@@ -408,6 +410,10 @@ Design notes: [`docs/ask-human.md`](docs/ask-human.md), [`docs/inbox.md`](docs/i
 [`DESIGN.md`](DESIGN.md) (dashboard visual system).
 
 The full command reference, with every flag, is in [`COMMANDS.md`](COMMANDS.md).
+
+## Support
+
+If ScreenPulse saves you trips back to your desk, you can [buy me a coffee](https://buymeacoffee.com/mehdiyari). ☕
 
 ## License
 
