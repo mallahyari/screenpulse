@@ -113,6 +113,32 @@ async def test_button_tap_answers_and_wakes_waiter(tmp_path, monkeypatch):
     assert engine.human.get(req.id).answer == "Roll back"
 
 
+
+async def test_tap_on_closed_question_names_its_state(tmp_path, monkeypatch):
+    engine, poller, tg = _setup(tmp_path, monkeypatch)
+    client = tg.client()
+
+    def last_popup() -> str:
+        return tg.sent("answerCallbackQuery")[-1].get("text", "")
+
+    answered = await engine.human.create("Roll back?", choices=["Yes", "No"])
+    await poller.handle_update(_tap(build_callback_data(answered.id, 0)), allowed_chat_id=CHAT, client=client)
+    assert last_popup() == "✅ Answer sent"
+    await poller.handle_update(_tap(build_callback_data(answered.id, 1)), allowed_chat_id=CHAT, client=client)
+    assert last_popup() == "Already answered"
+
+    cancelled = await engine.human.create("Resume?", choices=["Yes", "No"])
+    await engine.human.cancel(cancelled.id)
+    await poller.handle_update(_tap(build_callback_data(cancelled.id, 0)), allowed_chat_id=CHAT, client=client)
+    assert last_popup() == "This question was cancelled"
+    assert engine.human.get(cancelled.id).status == "cancelled"
+
+    expired = await engine.human.create("Eval now?", choices=["Yes", "No"])
+    engine.db.finish_human_request(expired.id, status="expired", answered_via="expiry")
+    await poller.handle_update(_tap(build_callback_data(expired.id, 0)), allowed_chat_id=CHAT, client=client)
+    assert last_popup() == "This question expired"
+    assert engine.human.get(expired.id).answer is None
+
 async def test_reply_to_question_answers_it_and_plain_text_does_not(tmp_path, monkeypatch):
     engine, poller, tg = _setup(tmp_path, monkeypatch)
     client = tg.client()
