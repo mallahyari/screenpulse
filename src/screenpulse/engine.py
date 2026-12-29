@@ -127,6 +127,16 @@ def format_caption(
         return f"[{job_name}] {ts} • {target}"
 
 
+
+def _closed_question_toast(status: str) -> str:
+    """Popup for a tap on a question that is no longer open, naming why."""
+    return {
+        "answered": "Already answered",
+        "expired": "This question expired",
+        "cancelled": "This question was cancelled",
+    }.get(status, "This question is closed")
+
+
 class ScreenPulseEngine:
     def __init__(
         self,
@@ -1206,7 +1216,9 @@ class ScreenPulseEngine:
                 done = await self.human.resolve_choice(*hr)
             except HumanRequestError as exc:
                 return BotReply(toast=str(exc))
-            return BotReply(toast="✅ Answer sent" if done else "Already answered")
+            if done:
+                return BotReply(toast="✅ Answer sent")
+            return BotReply(toast=_closed_question_toast(self.human.get(hr[0]).status))
 
         if data == "noop":
             return BotReply(toast="")
