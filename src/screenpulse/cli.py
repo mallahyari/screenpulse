@@ -117,7 +117,12 @@ def version() -> None:
 
 @app.command()
 def init(
-    bot_token: str | None = typer.Option(None, "--bot-token", help="Telegram BotFather token."),
+    bot_token: str | None = typer.Option(
+        None,
+        "--bot-token",
+        help="Telegram BotFather token. Leave it out to be asked without echoing it; "
+        "a token passed here is kept in your shell history.",
+    ),
     chat_id: str | None = typer.Option(None, "--chat-id", help="Telegram chat ID."),
     default_hd: bool = typer.Option(False, "--hd", help="Default to HD PNG document mode."),
     no_test: bool = typer.Option(False, "--no-test", help="Skip sending a test message."),
@@ -128,10 +133,11 @@ def init(
 
     token = bot_token or cfg.telegram.bot_token
     if not bot_token:
-        prompt_label = "Telegram Bot Token (from @BotFather)"
+        prompt_label = "Telegram Bot Token (from @BotFather, input hidden)"
         if token:
             prompt_label += " [press Enter to keep existing]"
-        entered = typer.prompt(prompt_label, default="", show_default=False).strip()
+        # Hidden like a password prompt, so the token never stays on screen or in scrollback.
+        entered = typer.prompt(prompt_label, default="", show_default=False, hide_input=True).strip()
         if entered:
             token = entered
 
